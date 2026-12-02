@@ -1512,6 +1512,7 @@ def main(argv: list[str] | None = None) -> int:
         cur_sources: list[str] = []
 
         if args.source in ("both", "jikan"):
+            print(f"[{cur_season} {year}] Fetching Jikan...", flush=True)
             try:
                 jikan_raw = fetch_jikan_season(
                     year,
@@ -1525,11 +1526,13 @@ def main(argv: list[str] | None = None) -> int:
                 cur_sources.append("jikan")
                 if "jikan" not in sources_used_set:
                     sources_used_set.append("jikan")
+                print(f"[{cur_season} {year}] Jikan: {len(jikan_raw)} entries", flush=True)
             except RuntimeError as exc:
                 source_errors.append(f"jikan: {exc}")
                 print(f"Warning: Jikan fetch failed ({exc})", file=sys.stderr)
 
         if args.source in ("both", "anilist"):
+            print(f"[{cur_season} {year}] Fetching AniList...", flush=True)
             try:
                 anilist_raw = fetch_anilist_season(
                     year,
@@ -1542,6 +1545,7 @@ def main(argv: list[str] | None = None) -> int:
                 cur_sources.append("anilist")
                 if "anilist" not in sources_used_set:
                     sources_used_set.append("anilist")
+                print(f"[{cur_season} {year}] AniList: {len(anilist_raw)} entries", flush=True)
             except RuntimeError as exc:
                 source_errors.append(f"anilist: {exc}")
                 print(f"Warning: AniList fetch failed ({exc})", file=sys.stderr)
@@ -1598,6 +1602,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     to_check.append(e)
             if to_check:
+                print(f"[{cur_season} {year}] Verifying {len(to_check)} single-source entries via Gemini...", flush=True)
                 season_entries = both + auto_kept + filter_leftovers_via_gemini(to_check, gemini_key, limiter=gemini_limiter)
             else:
                 season_entries = both + auto_kept
