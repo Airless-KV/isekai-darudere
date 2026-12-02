@@ -1,0 +1,273 @@
+name: Update Offline Database and Publish Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  schedule:
+    # Twice per season: start (Jan 1, Apr 1, Jul 1, Oct 1) and end (Mar 30, Jun 30, Sep 30, Dec 30)
+    - cron: "0 0 1 1,4,7,10 *"
+    - cron: "0 0 30 3,6,9,12 *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to generate"
+        required: false
+        default: "season"
+        type: choice
+        options:
+          - season
+          - year
+          - decade
+          - all
+      release_tag:
+        description: "Release tag name (e.g. v2026-fall). Leave empty for automatic tag."
+        required: false
+        type: string
+      decade:
+        description: "Target decade start year (divisible by 10, e.g. 2020). Empty = current decade."
+        required: false
+        type: string
+      year:
+        description: "Target year (e.g. 2026). Leave empty for current."
+        required: false
+        type: string
+      season:
+        description: "Target anime season."
+        required: false
+        default: "current"
+        type: choice
+        options:
+          - current
+          - winter
+          - spring
+          - summer
+          - fall
+      tag:
+        description: "Optional tag/genre override (defaults to config.json)."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Resolve config defaults
+        id: cfg
+        run: |
+          python3 - <<'EOF'
+          import json, os, re
+          from pathlib import Path
+
+          cfg = json.loads(Path("config.json").read_text(encoding="utf-8")) if Path("config.json").exists() else {}
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          cfg_tag = str(cfg.get("tag") or "Isekai").strip()
+          tag = input_tag or cfg_tag
+          tag_slug = re.sub(r"[^a-z0-9]+", "-", tag.lower()).strip("-") or "isekai"
+
+          db_dir = str(cfg.get("database_dir") or "data")
+          if not input_tag or input_tag.lower() == cfg_tag.lower():
+              db_name = str(cfg.get("database_name") or f"{tag_slug}-offline-database")
+          else:
+              db_name = f"{tag_slug}-offline-database"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"db_dir={db_dir}\n")
+              out.write(f"db_name={db_name}\n")
+          EOF
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+
+      - name: Generate seasonal lists and update offline database
+        env:
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          MODE="${{ inputs.mode || 'season' }}"
+          TAG_ARG=""
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG_ARG="--tag ${{ inputs.tag }}"
+          fi
+
+          mkdir -p dist/release
+
+          if [ "$MODE" = "season" ]; then
+            if [ "${{ github.event.schedule }}" = "0 0 30 3,6,9,12 *" ] && [ "$(date +%-m)" -eq 12 ]; then
+              year=$(date +%Y)
+              for s in winter spring summer fall; do
+                python3 scripts/generate_anime_db.py --mal-xml --update-db --season "$s" --year "$year" --out-dir "dist/release" $TAG_ARG
+              done
+              python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$year" --out-dir "dist/release" $TAG_ARG
+            else
+              ARGS="--mal-xml --update-db --out-dir dist/release"
+              if [ -n "${{ inputs.season }}" ] && [ "${{ inputs.season }}" != "current" ]; then
+                ARGS="$ARGS --season ${{ inputs.season }}"
+              fi
+              if [ -n "${{ inputs.year }}" ]; then
+                ARGS="$ARGS --year ${{ inputs.year }}"
+              else
+                ARGS="$ARGS --include-continuing"
+              fi
+              python3 scripts/generate_anime_db.py $ARGS $TAG_ARG
+            fi
+          else
+            current_year=$(date +%Y)
+            if [ "$MODE" = "decade" ] || [ "$MODE" = "all" ]; then
+              if [ "$MODE" = "decade" ]; then
+                target_decade="${{ inputs.decade }}"
+                if [ -z "$target_decade" ]; then
+                  target_decade=$(( (current_year / 10) * 10 ))
+                fi
+                if ! [[ "$target_decade" =~ ^[0-9]+$ ]] || [ $((target_decade % 10)) -ne 0 ]; then
+                  echo "Error: decade '$target_decade' must be a number divisible by 10 (e.g. 2020)." >&2
+                  exit 1
+                fi
+                decades="$target_decade"
+              else
+                decades="1980 1990 2000"
+              fi
+              for decade_start in $decades; do
+                decade_end=$((decade_start + 9))
+                if [ "$decade_end" -gt "$current_year" ]; then
+                  decade_end="$current_year"
+                fi
+                for y in $(seq "$decade_start" "$decade_end"); do
+                  python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$y" --out-dir "dist/release" $TAG_ARG
+                done
+              done
+            fi
+            if [ "$MODE" = "year" ] || [ "$MODE" = "all" ]; then
+              if [ "$MODE" = "year" ]; then
+                target_year="${{ inputs.year }}"
+                if [ -z "$target_year" ]; then
+                  target_year="$current_year"
+                fi
+                if ! [[ "$target_year" =~ ^[0-9]{4}$ ]]; then
+                  echo "Error: year '$target_year' must be a 4-digit year (e.g. 2025)." >&2
+                  exit 1
+                fi
+                years="$target_year"
+              else
+                years=$(seq 2010 "$current_year")
+              fi
+              for y in $years; do
+                for s in winter spring summer fall; do
+                  python3 scripts/generate_anime_db.py --mal-xml --update-db --season "$s" --year "$y" --out-dir "dist/release" $TAG_ARG
+                done
+                python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$y" --out-dir "dist/release" $TAG_ARG
+              done
+            fi
+          fi
+
+          DB_JSON="${{ steps.cfg.outputs.db_dir }}/${{ steps.cfg.outputs.db_name }}.json"
+          DB_JSONL="${{ steps.cfg.outputs.db_dir }}/${{ steps.cfg.outputs.db_name }}.jsonl"
+          if [ -f "$DB_JSON" ]; then
+            cp "$DB_JSON" "dist/release/${{ steps.cfg.outputs.db_name }}.json"
+            python3 scripts/offline_db.py export-sqlite "$DB_JSON" "dist/release/${{ steps.cfg.outputs.db_name }}.sqlite"
+          fi
+          if [ -f "$DB_JSONL" ]; then
+            cp "$DB_JSONL" "dist/release/${{ steps.cfg.outputs.db_name }}.jsonl"
+          fi
+          ls -la dist/release
+
+      - name: Commit updated master database
+        if: github.ref_type == 'branch'
+        run: |
+          DB_DIR="${{ steps.cfg.outputs.db_dir }}"
+          if [ -d "$DB_DIR" ] && [ -n "$(git status --porcelain "$DB_DIR")" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$DB_DIR"/*.json "$DB_DIR"/*.jsonl
+            git commit -m "chore(data): update ${{ steps.cfg.outputs.db_name }} [skip ci]"
+            git push origin "HEAD:${{ github.ref_name }}"
+          else
+            echo "No master database changes to commit."
+          fi
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          month=$(date +%-m)
+          year=$(date +%Y)
+          if [ "$month" -le 3 ]; then season="winter"
+          elif [ "$month" -le 6 ]; then season="spring"
+          elif [ "$month" -le 9 ]; then season="summer"
+          else season="fall"; fi
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "delete_start=" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 0 1 1,4,7,10 *" ]; then
+            echo "name=${season}-${year}-start" >> "$GITHUB_OUTPUT"
+            echo "delete_start=" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 0 30 3,6,9,12 *" ]; then
+            if [ "$month" -eq 12 ]; then
+              echo "name=${year}" >> "$GITHUB_OUTPUT"
+            else
+              echo "name=${season}-${year}" >> "$GITHUB_OUTPUT"
+            fi
+            echo "delete_start=${season}-${year}-start" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            echo "name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
+            echo "delete_start=" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=seasonal-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            echo "delete_start=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Delete start-of-season release if ending season
+        if: steps.tag.outputs.delete_start != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${{ steps.tag.outputs.delete_start }}" --yes --cleanup-tag || true
+
+      - name: Prepare release notes body
+        id: notes
+        run: |
+          if ls dist/release/*.md >/dev/null 2>&1; then
+            YEAR_ARG=""
+            if [ "${{ inputs.mode }}" = "year" ]; then
+              YEAR_ARG="--year-mode"
+            fi
+            python3 scripts/offline_db.py release-notes dist/release dist/release-body.md $YEAR_ARG
+            if [ -s dist/release-body.md ]; then
+              echo "body_path=dist/release-body.md" >> "$GITHUB_OUTPUT"
+            else
+              echo "body_path=" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: ${{ steps.tag.outputs.name }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: true
+          files: |
+            dist/release/*.json
+            dist/release/*.jsonl
+            dist/release/*.sqlite
+            dist/release/*.csv
+            dist/release/*.md
+            dist/release/*.xml

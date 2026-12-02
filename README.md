@@ -1,0 +1,158 @@
+# isekai-darudere
+
+[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#cli-usage)
+[![Dependencies: Zero](https://img.shields.io/badge/Dependencies-Stdlib%20Only-10B981?style=for-the-badge)](#cli-usage)
+[![APIs: MAL & AniList](https://img.shields.io/badge/Sources-MAL%20%2F%20Jikan%20%2B%20AniList-2E51A2?style=for-the-badge)](#how-it-works)
+[![Releases: GitHub Releases](https://img.shields.io/badge/Distribution-GitHub%20Releases%20%2B%20Data-181717?style=for-the-badge&logo=github&logoColor=white)](#offline-database-formats)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+
+A zero-dependency **curated offline anime database** and **automated seasonal drop generator**—like [`anime-offline-database`](https://github.com/manami-project/anime-offline-database), built specifically for **Isekai** by default and forkable to any anime genre or tag via [`config.json`](config.json).
+
+> **Looking for the Android companion app?** It lives in a separate repository (**`isekai-darudere-app`**) as a pure consumer of this project's GitHub Releases.
+
+---
+
+## Why This Exists
+
+Instead of manually digging through seasonal charts or hitting rate-limited APIs every time you want to check or script against isekai anime:
+
+1. **Cumulative Offline Database (`data/` + `.sqlite` Releases):** Aggregates, deduplicates, and updates seasonal runs into one clean archive (`.json`, `.jsonl`, and release-attached `.sqlite` with FTS5 search).
+2. **Automated Seasonal Drops:** GitHub Actions publishes start-of-season and end-of-season lineups to **GitHub Releases**, flagging linked `PREQUEL`, `SEQUEL`, `PARENT`, `OVA`, and `SPECIAL` entries so renamed continuations don't slip past.
+3. **One-Click MAL Batch Import:** Optionally emits `mal-import-*.xml` so you can drop an entire season into your MyAnimeList Plan to Watch list.
+4. **Forkable Template:** Edit [`config.json`](config.json) once (`"tag": "Mecha"`, `"Romance"`, `"Slice of Life"`, etc.) to run your own niche anime offline database with zero code changes.
+
+---
+
+## How It Works
+
+- **Dual-Source Merge:** Queries **MyAnimeList** (via **Jikan v4**, or official MAL v2 when `MAL_CLIENT_ID` is set) and **AniList GraphQL**, deduplicating by `mal_id`, `anilist_id`, or normalized title + year with automatic fallback if one API is unreachable.
+- **Isekai Classification (when `tag` is `Isekai`):** Distinguishes `standard`, `reverse` (`Reverse Isekai`), and `vrmmo_trapped` entries, excludes recreational VRMMO titles and unrelated parent-franchise spin-offs, walks AniList prequel chains, and optionally verifies single-source leftovers via Gemini (`GEMINI_API_KEY`).
+- **Rate-Limit Polite:** Paces requests and retries `HTTP 429` / `5xx` responses honoring `Retry-After`.
+
+---
+
+## Offline Database Formats
+
+When `--update-db` is enabled (and on every scheduled/manual GitHub Actions release):
+
+| Artifact | Location | Purpose |
+| --- | --- | --- |
+| `isekai-offline-database.json` | `data/` + GitHub Releases | Full cumulative archive (`schema_version`, `seasons_covered`, `count`, `entries`) |
+| `isekai-offline-database.jsonl` | `data/` + GitHub Releases | Line-delimited JSON (`1` entry per line) for streaming, `jq`, or `grep` |
+| `isekai-offline-database.sqlite` | GitHub Releases | Indexed SQLite database with `metadata`, `anime`, and `anime_fts` (FTS5) tables |
+| `<tag>-<season>-<year>.{json,csv,md}` | `dist/` + GitHub Releases | Per-season or full-year snapshots |
+| `mal-import-<tag>-<season>-<year>.xml` | `dist/` + GitHub Releases | MyAnimeList XML import file *(sets `<update_on_import>1</update_on_import>` and `<my_status>Plan to Watch</my_status>`)* |
+
+### Querying the SQLite Release
+
+```bash
+sqlite3 isekai-offline-database.sqlite "
+  SELECT a.title, a.year, a.format, a.score
+  FROM anime_fts f
+  JOIN anime a ON a.id = f.id
+  WHERE anime_fts MATCH 'reincarnated'
+  ORDER BY a.score DESC NULLS LAST
+  LIMIT 10;
+"
+```
+
+---
+
+## CLI Usage
+
+Requires **Python 3.10+** (standard library only—no `pip install` needed).
+
+```bash
+# Generate current season outputs into dist/<tag>-<season>-<year>/
+python3 scripts/generate_anime_db.py
+
+# Generate a specific season, update data/ master DB, and export SQLite + MAL XML
+python3 scripts/generate_anime_db.py \
+  --season fall --year 2026 \
+  --update-db --sqlite-out dist/isekai-offline-database.sqlite --mal-xml
+
+# Compile an entire year (all 4 seasons) into the master DB
+python3 scripts/generate_anime_db.py --compile-year --year 2026 --update-db
+
+# Preview another genre/tag without touching data/ or writing files
+python3 scripts/generate_anime_db.py --tag Mecha --mal-genre-id 18 --dry-run
+```
+
+### Key CLI Flags
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--config PATH` | `config.json` (if present) | JSON config file providing repository defaults |
+| `--tag TAG` | From config (`Isekai`) | Target AniList/MAL genre or tag name |
+| `--mal-genre-id ID` | From config (`62` for Isekai) | Optional MAL genre/theme ID for Jikan |
+| `--season {winter,spring,summer,fall}` | Current quarter | Target anime season |
+| `--year YEAR` | Current year | Target release year |
+| `--next-season` | `false` | Advance one quarter past resolved season |
+| `--compile-year` | `false` | Fetch all 4 seasons of `--year` into one dataset |
+| `--source {both,jikan,anilist}` | `both` | Upstream APIs to query |
+| `--formats FORMATS` | From config (`TV,ONA,MOVIE,OVA,SPECIAL`) | Comma-separated formats to keep |
+| `--include-continuing` / `--no-include-continuing` | From config (`false`) | Include multi-cour carryovers |
+| `--include-adult` / `--no-include-adult` | From config (`true`) | Include 18+/adult-rated entries |
+| `--out-dir PATH` | `dist/<tag>-<season>-<year>` | Output directory for seasonal files |
+| `--mal-xml` | `false` | Emit MyAnimeList import XML |
+| `--update-db` | `false` | Upsert entries into `data/<database_name>.{json,jsonl}` |
+| `--db-dir PATH` | From config (`data`) | Master database output directory |
+| `--db-name NAME` | From config (`isekai-offline-database`) | Master database base filename |
+| `--sqlite-out PATH` | — | Export indexed `.sqlite` database to `PATH` |
+| `--dry-run` | `false` | Fetch and print summary without writing files |
+
+### Running Tests
+
+```bash
+python3 -m unittest discover -s scripts -p "test_*.py" -v
+```
+
+---
+
+## Fork for Your Own Anime Niche
+
+Want a `mecha-offline-database`, `romance-offline-database`, or `cgdct-offline-database`?
+
+1. **Fork this repository** on GitHub.
+2. **Edit [`config.json`](config.json)**:
+   ```json
+   {
+     "tag": "Mecha",
+     "mal_genre_id": 18,
+     "formats": ["TV", "ONA", "MOVIE", "OVA", "SPECIAL"],
+     "include_adult": false,
+     "include_continuing": false,
+     "isekai_classification": false,
+     "database_dir": "data",
+     "database_name": "mecha-offline-database",
+     "repo_url": "https://github.com/your-user/mecha-offline-database"
+   }
+   ```
+3. **Run the GitHub Action (`Actions → Update Offline Database and Publish Releases → Run workflow`):**
+   - Pick `mode: all` once to backfill historical seasons into `data/` and cut your initial release.
+   - Leave scheduled runs enabled so future seasons update `data/` and publish Releases automatically.
+
+---
+
+## Repository Structure
+
+```text
+isekai-darudere/
+├── config.json                        # Forkable niche configuration (tag, MAL ID, formats, DB paths)
+├── data/                              # Committed cumulative offline database (.json + .jsonl)
+├── scripts/
+│   ├── generate_anime_db.py           # Zero-dependency seasonal & database generator CLI
+│   ├── offline_db.py                  # Master DB upsert, JSON/JSONL writer, SQLite/FTS5 & release notes
+│   └── test_generate_anime_db.py      # Offline unit test suite
+├── .github/workflows/release.yml      # Scheduled & manual DB + Release automation
+├── LICENSE                            # MIT License
+└── README.md                          # Documentation
+```
+
+---
+
+## Attribution & License
+
+- Inspired by [`manami-project/anime-offline-database`](https://github.com/manami-project/anime-offline-database).
+- Metadata powered by **MyAnimeList** (via [Jikan v4](https://jikan.moe/)) and **[AniList](https://anilist.co/)**.
+- Licensed under the [MIT License](LICENSE).

@@ -1,0 +1,11 @@
+{
+  "tag": "Isekai",
+  "mal_genre_id": 62,
+  "formats": ["TV", "ONA", "MOVIE", "OVA", "SPECIAL"],
+  "include_adult": true,
+  "include_continuing": false,
+  "isekai_classification": true,
+  "database_dir": "data",
+  "database_name": "isekai-offline-database",
+  "repo_url": "https://github.com/Airless-KV/isekai-darudere"
+}
