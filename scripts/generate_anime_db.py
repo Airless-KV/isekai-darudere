@@ -120,11 +120,7 @@ def classify_isekai(
         return None
 
     # 3. Separate VRMMO titles into trapped vs. recreational
-    is_vrmmo = (
-        "Video Game" in mal_themes
-        or tag_ranks.get("Virtual World", 0) >= 60
-        or tag_ranks.get("Video Games", 0) >= 60
-    )
+    is_vrmmo = tag_ranks.get("Virtual World", 0) >= 60
     if is_vrmmo:
         if ENTRAPMENT_PATTERN.search(synopsis or ""):
             return "vrmmo_trapped"
@@ -779,10 +775,11 @@ def normalize_anilist_entry(raw: dict[str, Any]) -> dict[str, Any]:
     al_synopsis = _clean_text(raw.get("description"))
     if tag_ranks.get("Reverse Isekai", 0) >= 60:
         isekai_type = "reverse"
-    elif (tag_ranks.get("Virtual World", 0) >= 60 or tag_ranks.get("Video Games", 0) >= 60) and ENTRAPMENT_PATTERN.search(al_synopsis):
+    elif tag_ranks.get("Virtual World", 0) >= 60 and ENTRAPMENT_PATTERN.search(al_synopsis):
         isekai_type = "vrmmo_trapped"
     else:
         isekai_type = "standard"
+    al_isekai_rank = max(tag_ranks.get("Isekai", 0), tag_ranks.get("Reverse Isekai", 0))
 
     return {
         "id": f"mal-{mal_id}" if mal_id else f"al-{anilist_id}",
@@ -809,6 +806,7 @@ def normalize_anilist_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "anilist_url": raw.get("siteUrl") or (f"https://anilist.co/anime/{anilist_id}" if anilist_id else ""),
         "relations": relations,
         "isekai_type": isekai_type,
+        "_al_isekai_rank": al_isekai_rank,
         "discovered_via": ["anilist"],
     }
 
@@ -848,6 +846,7 @@ def _merge_entry(jikan_entry: dict[str, Any] | None, anilist_entry: dict[str, An
             "anilist_url": anilist_entry.get("anilist_url") or "",
             "relations": anilist_entry.get("relations") or jikan_entry.get("relations") or [],
             "isekai_type": anilist_entry.get("isekai_type") or jikan_entry.get("isekai_type") or "standard",
+            "_al_isekai_rank": anilist_entry.get("_al_isekai_rank", 0),
             "discovered_via": sorted(
                 set(jikan_entry.get("discovered_via", [])) | set(anilist_entry.get("discovered_via", []))
             ),
@@ -916,6 +915,73 @@ def merge_and_filter_entries(
     return merged_entries
 
 
+def load_verified_isekai_map(db_path: Path) -> dict[int, str]:
+    """Load historical verified isekai IDs -> isekai_type from the offline database."""
+    verified: dict[int, str] = {}
+    if not db_path.exists():
+        return verified
+    try:
+        data = json.loads(db_path.read_text(encoding="utf-8"))
+        for e in data.get("entries") or []:
+            itype = e.get("isekai_type") or "standard"
+            for eid in (e.get("anilist_id"), e.get("mal_id")):
+                if eid:
+                    verified[eid] = itype
+    except (OSError, json.JSONDecodeError):
+        pass
+    return verified
+
+
+def filter_post_merge_entries(
+    entries: list[dict[str, Any]],
+    verified_isekai_map: dict[int, str],
+    *,
+    use_isekai_classifier: bool = True,
+    exclude_nsfw: bool = False,
+    require_mal_crosscheck: bool = True,
+) -> list[dict[str, Any]]:
+    """Apply post-merge franchise movie exclusion, prequel inheritance, genre floor, and NSFW filter."""
+    verified_ids = set(verified_isekai_map.keys())
+    kept: list[dict[str, Any]] = []
+
+    for e in entries:
+        genre_set = {g.strip() for g in (e.get("genres") or "").split(",") if g.strip()}
+        if exclude_nsfw and "Hentai" in genre_set:
+            continue
+
+        if use_isekai_classifier:
+            if e.get("format") in {"MOVIE", "OVA", "SPECIAL"}:
+                parents = [r for r in (e.get("relations") or []) if r.get("relation_type") == "PARENT"]
+                parent_ids = [rid for r in parents for rid in (r.get("anilist_id"), r.get("mal_id")) if rid]
+                if parent_ids and not any(pid in verified_ids for pid in parent_ids):
+                    continue
+
+            inherited_type = None
+            for r in e.get("relations") or []:
+                if r.get("relation_type") in ("PREQUEL", "PARENT"):
+                    for rid in (r.get("anilist_id"), r.get("mal_id")):
+                        if rid and rid in verified_isekai_map:
+                            inherited_type = verified_isekai_map[rid]
+                            break
+                if inherited_type:
+                    break
+
+            if inherited_type:
+                e["isekai_type"] = inherited_type
+            else:
+                if not (genre_set & {"Fantasy", "Sci-Fi", "Supernatural"}):
+                    continue
+                if require_mal_crosscheck and "jikan" not in (e.get("discovered_via") or []):
+                    al_rank = e.get("_al_isekai_rank") or 0
+                    if al_rank < 75:
+                        continue
+
+        e.pop("_al_isekai_rank", None)
+        kept.append(e)
+
+    return kept
+
+
 def build_dataset(
     season: str,
     year: int,
@@ -952,16 +1018,56 @@ def _format_relations_summary(relations: list[dict[str, Any]]) -> str:
     return "; ".join(parts)
 
 
+def is_completed_season(season: str, year: int, today: dt.date | None = None) -> bool:
+    """Return True if the given season/year has already ended relative to today."""
+    today = today or dt.date.today()
+    s = (season or "").upper()
+    if s == "ALL":
+        return year < today.year
+    if year < today.year:
+        return True
+    if year > today.year:
+        return False
+    end_month = {"WINTER": 3, "SPRING": 6, "SUMMER": 9, "FALL": 12}.get(s, 12)
+    return today.month > end_month
+
+
+def format_premiere_for_markdown(
+    premiered_on: str | None,
+    broadcast_day: str | None,
+    *,
+    completed: bool,
+) -> str:
+    """Format premiere date for Markdown: 'MMM YYYY' for completed seasons, 'YYYY-MM-DD' otherwise."""
+    if not premiered_on:
+        return "TBA"
+    if completed:
+        parts = premiered_on.split("-")
+        if len(parts) >= 2:
+            try:
+                y, m = int(parts[0]), int(parts[1])
+                return dt.date(y, m, 1).strftime("%b %Y")
+            except ValueError:
+                pass
+        return premiered_on
+    schedule = premiered_on
+    if broadcast_day:
+        schedule = f"{schedule} ({broadcast_day})"
+    return schedule
+
+
 def render_markdown(
     dataset: dict[str, Any],
     *,
     include_type_column: bool | None = None,
+    today: dt.date | None = None,
 ) -> str:
     """Render GitHub Release notes Markdown from a seasonal dataset."""
     entries = dataset["entries"]
     tag_label = dataset.get("tag") or DEFAULT_TAG
     show_type = (tag_label.strip().lower() == "isekai") if include_type_column is None else include_type_column
     season_title = f"{dataset['season'].title()} {dataset['year']}"
+    completed_season = is_completed_season(dataset["season"], int(dataset["year"]), today=today)
     sequel_count = sum(
         1 for e in entries if any(r.get("relation_type") in DERIVATIVE_RELATION_TYPES for r in (e.get("relations") or []))
     )
@@ -1009,9 +1115,11 @@ def render_markdown(
         genres = (e.get("genres") or "—").replace("|", "\\|")
         origin = (e.get("origin") or "—").replace("|", "\\|")
         cover = f'<img src="{e["cover_url"]}" width="48" />' if e.get("cover_url") else "—"
-        schedule = e.get("premiered_on") or "TBA"
-        if e.get("broadcast_day"):
-            schedule = f"{schedule} ({e['broadcast_day']})"
+        schedule = format_premiere_for_markdown(
+            e.get("premiered_on"),
+            e.get("broadcast_day"),
+            completed=completed_season,
+        )
         rels = [r for r in (e.get("relations") or []) if r.get("relation_type") in DERIVATIVE_RELATION_TYPES]
         if rels:
             rel_lines = []
@@ -1214,6 +1322,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Include 18+/adult-rated entries (default from config.json or True).",
     )
     parser.add_argument(
+        "--exclude-nsfw",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Exclude entries with 'Hentai' in genres (default from config.json or False).",
+    )
+    parser.add_argument(
         "--out-dir",
         type=Path,
         help="Output directory for seasonal artifacts (default: dist/<season>-<year>).",
@@ -1293,6 +1407,11 @@ def resolve_effective_settings(args: argparse.Namespace, config: dict[str, Any])
         if args.include_adult is not None
         else bool(config.get("include_adult", True))
     )
+    exclude_nsfw = (
+        args.exclude_nsfw
+        if args.exclude_nsfw is not None
+        else bool(config.get("exclude_nsfw", False))
+    )
     isekai_classification = (
         bool(config.get("isekai_classification", True))
         and tag_name.strip().lower() == "isekai"
@@ -1315,6 +1434,7 @@ def resolve_effective_settings(args: argparse.Namespace, config: dict[str, Any])
         "allowed_formats": set(formats_raw),
         "include_continuing": include_continuing,
         "include_adult": include_adult,
+        "exclude_nsfw": exclude_nsfw,
         "isekai_classification": isekai_classification,
         "db_dir": db_dir,
         "db_name": db_name,
@@ -1479,10 +1599,12 @@ def main(argv: list[str] | None = None) -> int:
     allowed_formats = settings["allowed_formats"]
     include_continuing = settings["include_continuing"]
     include_adult = settings["include_adult"]
+    exclude_nsfw = settings["exclude_nsfw"]
     use_isekai_classifier = settings["isekai_classification"]
     db_dir: Path = settings["db_dir"]
     db_name: str = settings["db_name"]
     USER_AGENT = f"{db_name}/1.0 (+{settings['repo_url']})"
+    verified_isekai_map = load_verified_isekai_map(db_dir / f"{db_name}.json")
 
     season, year = resolve_season(
         season=args.season,
@@ -1571,12 +1693,25 @@ def main(argv: list[str] | None = None) -> int:
         if anilist_raw:
             expand_anilist_prequels(season_entries, limiter=anilist_limiter)
 
-        verified_types: dict[int, str] = {}
         for e in all_entries + season_entries:
-            if len(e.get("discovered_via") or []) >= 2:
+            if len(e.get("discovered_via") or []) >= 2 or (e.get("_al_isekai_rank") or 0) >= 75:
                 for eid in (e.get("anilist_id"), e.get("mal_id")):
                     if eid:
-                        verified_types[eid] = e.get("isekai_type") or "standard"
+                        verified_isekai_map[eid] = e.get("isekai_type") or "standard"
+
+        season_entries = filter_post_merge_entries(
+            season_entries,
+            verified_isekai_map,
+            use_isekai_classifier=use_isekai_classifier,
+            exclude_nsfw=exclude_nsfw,
+            require_mal_crosscheck=("jikan" in cur_sources),
+        )
+        for e in season_entries:
+            for eid in (e.get("anilist_id"), e.get("mal_id")):
+                if eid:
+                    verified_isekai_map[eid] = e.get("isekai_type") or "standard"
+
+        verified_types = verified_isekai_map
 
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if use_isekai_classifier and gemini_key and len(cur_sources) >= 2:
@@ -1622,6 +1757,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: all requested sources failed ({'; '.join(source_errors)})", file=sys.stderr)
         return 1
     entries = all_entries
+    entries.sort(key=lambda e: (e.get("premiered_on") or "9999-99-99", (e.get("title") or "").lower()))
 
     dataset = build_dataset(season, year, sources_used, entries, tag=tag_name, tag_slug=tag_slug)
 

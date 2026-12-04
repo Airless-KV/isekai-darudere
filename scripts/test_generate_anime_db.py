@@ -365,6 +365,7 @@ class MainFallbackTests(unittest.TestCase):
                         "title": {"romaji": "Fallback Isekai"},
                         "format": "TV",
                         "status": "RELEASING",
+                        "genres": ["Fantasy"],
                         "episodes": 12,
                         "startDate": {"year": 2026, "month": 10, "day": 1},
                         "relations": {"edges": []},
@@ -631,6 +632,141 @@ class OfflineDatabaseTests(unittest.TestCase):
             notes = offline_db.build_release_notes(list(out_dir.glob("*.md")))
             self.assertIn("https://img.shields.io/badge/8.2-brightgreen", notes)
             self.assertIn("https://img.shields.io/badge/New%20Anime-brightgreen", notes)
+
+
+class ClassificationAndMarkdownTests(unittest.TestCase):
+    def test_vrmmo_requires_virtual_world_tag_not_video_games(self) -> None:
+        raw_last_boss = {
+            "id": 185407,
+            "idMal": 59644,
+            "title": {"romaji": "Yasei no Last Boss ga Arawareta!"},
+            "format": "TV",
+            "status": "FINISHED",
+            "genres": ["Action", "Adventure", "Fantasy"],
+            "tags": [{"name": "Isekai", "rank": 85}, {"name": "Video Games", "rank": 70}],
+            "description": "He is trapped inside his game avatar in a real fantasy world.",
+            "relations": {"edges": []},
+        }
+        norm = gen.normalize_anilist_entry(raw_last_boss)
+        self.assertEqual(norm["isekai_type"], "standard")
+
+        raw_sao = {
+            "id": 11757,
+            "idMal": 11757,
+            "title": {"romaji": "Sword Art Online"},
+            "format": "TV",
+            "status": "FINISHED",
+            "genres": ["Action", "Adventure", "Fantasy"],
+            "tags": [{"name": "Virtual World", "rank": 90}],
+            "description": "Players are trapped inside a death game and cannot log out.",
+            "relations": {"edges": []},
+        }
+        norm_sao = gen.normalize_anilist_entry(raw_sao)
+        self.assertEqual(norm_sao["isekai_type"], "vrmmo_trapped")
+
+    def test_post_merge_filters_movies_prequels_genre_floor_and_nsfw(self) -> None:
+        verified_map = {100: "reverse"}
+        entries = [
+            # Non-isekai franchise movie -> dropped
+            {
+                "id": "mal-1",
+                "mal_id": 1,
+                "anilist_id": 1001,
+                "title": "Precure Movie",
+                "format": "MOVIE",
+                "genres": "Action, Fantasy",
+                "relations": [{"relation_type": "PARENT", "anilist_id": 9999}],
+                "discovered_via": ["jikan"],
+                "isekai_type": "standard",
+            },
+            # Verified sequel inheriting reverse type -> kept with inherited type
+            {
+                "id": "mal-2",
+                "mal_id": 2,
+                "anilist_id": 1002,
+                "title": "Tsubasa: Tokyo Revelations",
+                "format": "OVA",
+                "genres": "Action, Drama",
+                "relations": [{"relation_type": "PREQUEL", "anilist_id": 100}],
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 30,
+                "isekai_type": "standard",
+            },
+            # Slice-of-life failing genre floor -> dropped
+            {
+                "id": "mal-3",
+                "mal_id": 3,
+                "anilist_id": 1003,
+                "title": "Pinky:st.",
+                "format": "OVA",
+                "genres": "Comedy, Slice of Life",
+                "relations": [],
+                "discovered_via": ["jikan"],
+                "isekai_type": "standard",
+            },
+            # High-confidence AniList override (>= 75 + genre floor) -> kept
+            {
+                "id": "al-1004",
+                "mal_id": None,
+                "anilist_id": 1004,
+                "title": "Kono Hon wo Nusumu Mono wa",
+                "format": "MOVIE",
+                "genres": "Fantasy, Mystery",
+                "relations": [],
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 80,
+                "isekai_type": "standard",
+            },
+            # Hentai entry -> dropped when exclude_nsfw=True
+            {
+                "id": "mal-5",
+                "mal_id": 5,
+                "anilist_id": 1005,
+                "title": "IZUMO OVA",
+                "format": "OVA",
+                "genres": "Fantasy, Hentai",
+                "relations": [],
+                "discovered_via": ["jikan"],
+                "isekai_type": "standard",
+            },
+        ]
+        kept = gen.filter_post_merge_entries(entries, verified_map, exclude_nsfw=True)
+        titles = [e["title"] for e in kept]
+        self.assertEqual(titles, ["Tsubasa: Tokyo Revelations", "Kono Hon wo Nusumu Mono wa"])
+        self.assertEqual(kept[0]["isekai_type"], "reverse")
+        self.assertNotIn("_al_isekai_rank", kept[1])
+
+    def test_render_markdown_date_formatting_completed_vs_current(self) -> None:
+        import datetime as dt
+
+        dataset = gen.build_dataset(
+            "FALL",
+            2025,
+            ["jikan", "anilist"],
+            [
+                {
+                    "id": "mal-1",
+                    "title": "Test Show",
+                    "format": "TV",
+                    "episodes": 12,
+                    "score": 7.5,
+                    "studio": "Studio A",
+                    "source": "Light Novel",
+                    "genres": "Fantasy",
+                    "origin": "JP",
+                    "premiered_on": "2025-10-04",
+                    "broadcast_day": "Saturdays",
+                    "relations": [],
+                    "isekai_type": "standard",
+                }
+            ],
+        )
+        md_completed = gen.render_markdown(dataset, today=dt.date(2026, 12, 4))
+        self.assertIn("| Oct 2025 |", md_completed)
+        self.assertNotIn("2025-10-04", md_completed)
+
+        md_current = gen.render_markdown(dataset, today=dt.date(2025, 11, 1))
+        self.assertIn("| 2025-10-04 (Saturdays) |", md_current)
 
 
 if __name__ == "__main__":
