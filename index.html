@@ -270,13 +270,40 @@
       text-align: center;
       color: var(--muted);
     }
+
+    .badge-wip {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 0.16rem 0.5rem;
+      border-radius: 6px;
+    }
+
+    .wip-banner {
+      margin-bottom: 1rem;
+      padding: 0.65rem 0.9rem;
+      border-radius: var(--radius);
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      font-size: 0.85rem;
+      line-height: 1.45;
+    }
+
+    .wip-banner strong {
+      color: #fbbf24;
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="container top-bar">
       <div class="brand">
-        <h1>isekai-darudere</h1>
+        <h1>isekai-darudere <span class="badge-wip">Under Construction</span></h1>
         <p id="dataset-subtitle">Loading archive JSON files…</p>
       </div>
       <div class="nav-links">
@@ -291,6 +318,9 @@
   </header>
 
   <main class="container">
+    <div class="wip-banner" role="status">
+      <strong>🚧 Work in Progress:</strong> Archive backfills (such as 2010–2023 and pre-2000 decades), curated overrides, and viewer polish are still being expanded.
+    </div>
     <section class="controls" aria-label="Filters">
       <label class="field control-search">
         Search Title / Studio / Genre / Synopsis

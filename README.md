@@ -1,14 +1,20 @@
 # isekai-darudere
 
+[![Status: Under Construction](https://img.shields.io/badge/Status-Under%20Construction-F59E0B?style=for-the-badge)](#year-by-year-index)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#cli-usage)
 [![Dependencies: Zero](https://img.shields.io/badge/Dependencies-Stdlib%20Only-10B981?style=for-the-badge)](#cli-usage)
 [![APIs: MAL & AniList](https://img.shields.io/badge/Sources-MAL%20%2F%20Jikan%20%2B%20AniList-2E51A2?style=for-the-badge)](#how-it-works)
 [![Releases: GitHub Releases](https://img.shields.io/badge/Distribution-GitHub%20Releases%20%2B%20Data-181717?style=for-the-badge&logo=github&logoColor=white)](#offline-database-formats)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
+> [!WARNING]
+> **🚧 UNDER CONSTRUCTION — WORK IN PROGRESS 🚧**
+>
+> The seasonal generator, offline database schema, and static viewer ([`index.html`](index.html)) are live, **but full historical archive backfills (such as `2010–2023` and pre-`2000` decades), curated [`overrides.json`](overrides.json) refinements, and GitHub Pages / Release polish are still in progress**.
+
 A zero-dependency **curated offline anime database** and **automated seasonal drop generator**—like [`anime-offline-database`](https://github.com/manami-project/anime-offline-database), built specifically for **Isekai** by default and forkable to any anime genre or tag via [`config.json`](config.json).
 
-> **Looking for the Android companion app?** It lives in a separate repository (**`isekai-darudere-app`**) as a pure consumer of this project's GitHub Releases.
+> **Looking for the Android companion app?** It lives in a separate repository ([**`isekai-darudere-app`**](https://github.com/Airless-KV/isekai-darudere-app)) as a pure consumer of this project's GitHub Releases *(also under construction)*.
 
 ---
 
