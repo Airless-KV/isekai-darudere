@@ -457,7 +457,8 @@ def render_stats_markdown(
                 best_str = f"{best_title} ({float(best['score']):.2f})"
             else:
                 best_str = "—"
-            lines.append(f"| {idx} | {studio.replace('|', '\\|')} | {len(s_list)} | {avg_score} | {best_str} |")
+            studio_str = studio.replace("|", "\\|")
+            lines.append(f"| {idx} | {studio_str} | {len(s_list)} | {avg_score} | {best_str} |")
         lines.append("")
     else:
         lines.append("_No studio metadata available._")
