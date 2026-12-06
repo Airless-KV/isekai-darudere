@@ -5,7 +5,8 @@
 [![Dependencies: Zero](https://img.shields.io/badge/Dependencies-Stdlib%20Only-10B981?style=for-the-badge)](#cli-usage)
 [![APIs: MAL & AniList](https://img.shields.io/badge/Sources-MAL%20%2F%20Jikan%20%2B%20AniList-2E51A2?style=for-the-badge)](#how-it-works)
 [![Releases: GitHub Releases](https://img.shields.io/badge/Distribution-GitHub%20Releases%20%2B%20Data-181717?style=for-the-badge&logo=github&logoColor=white)](#offline-database-formats)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+[![Code License: MIT](https://img.shields.io/badge/Code-MIT-yellow.svg?style=for-the-badge)](LICENSE)
+[![Data License: CC BY 4.0](https://img.shields.io/badge/Data-CC%20BY%204.0-lightgrey.svg?style=for-the-badge)](DATA_LICENSE)
 
 > [!WARNING]
 > **🚧 UNDER CONSTRUCTION — WORK IN PROGRESS 🚧**
@@ -206,7 +207,8 @@ isekai-darudere/
 │   ├── generate_docs.py               # Auto-generates README.md index, STATS.md & archives manifest
 │   └── test_generate_anime_db.py      # Offline unit test suite
 ├── .github/workflows/release.yml      # Scheduled & manual DB + Release automation
-├── LICENSE                            # MIT License
+├── LICENSE                            # MIT License (source code)
+├── DATA_LICENSE                       # CC BY 4.0 License (curated database & exports)
 ├── STATS.md                           # Aggregated release, origin, studio & decade statistics
 └── README.md                          # Auto-indexed documentation
 ```
@@ -217,4 +219,6 @@ isekai-darudere/
 
 - Inspired by [`manami-project/anime-offline-database`](https://github.com/manami-project/anime-offline-database).
 - Metadata powered by **MyAnimeList** (via [Jikan v4](https://jikan.moe/)) and **[AniList](https://anilist.co/)**.
-- Licensed under the [MIT License](LICENSE).
+- **Code** (`scripts/`, `index.html`, workflows): Licensed under the [MIT License](LICENSE).
+- **Database & Exports** (`data/`, `dist/`, `overrides.json`, release `.json`/`.jsonl`/`.sqlite`/`.csv`/`.md`/`.xml` artifacts): Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](DATA_LICENSE).
+- **Third-Party Content Notice:** Upstream anime synopses (`synopsis`) and cover image URLs (`cover_url`) are fetched from MyAnimeList/Jikan and AniList and remain subject to their respective copyright holders and platform terms of use.
