@@ -11,6 +11,7 @@ import argparse
 import csv
 import datetime as dt
 import html
+import io
 import json
 import os
 import re
@@ -262,6 +263,42 @@ def resolve_season(
     return resolved_season, resolved_year
 
 
+class ETagCache:
+    """Persistent URL -> {etag, data} cache for HTTP If-None-Match / 304 Not Modified support."""
+
+    def __init__(self, cache_path: Path | None = None) -> None:
+        self.cache_path = cache_path
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._dirty = False
+        if cache_path is not None and cache_path.exists():
+            try:
+                raw = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._entries = {
+                        str(k): v
+                        for k, v in raw.items()
+                        if isinstance(v, dict) and isinstance(v.get("etag"), str) and "data" in v
+                    }
+            except (OSError, json.JSONDecodeError):
+                self._entries = {}
+
+    def get(self, url: str) -> dict[str, Any] | None:
+        return self._entries.get(url)
+
+    def set(self, url: str, etag: str, data: Any) -> None:
+        self._entries[url] = {"etag": etag, "data": data}
+        self._dirty = True
+
+    def save(self) -> None:
+        if self.cache_path is None or not self._dirty:
+            return
+        offline_db.atomic_write_text(
+            self.cache_path,
+            json.dumps(self._entries, ensure_ascii=False, separators=(",", ":")),
+        )
+        self._dirty = False
+
+
 class RateLimiter:
     """Simple per-client minimum-interval pacer using monotonic time."""
 
@@ -281,6 +318,51 @@ class RateLimiter:
         self._last_call = time.monotonic()
 
 
+def _get_header_str(headers: Any, name: str) -> str | None:
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    val = headers.get(name)
+    if isinstance(val, (str, int, float)) and not isinstance(val, bool):
+        return str(val).strip()
+    return None
+
+
+def _parse_header_number(headers: Any, name: str) -> float | None:
+    raw = _get_header_str(headers, name)
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _compute_rate_limit_backoff(headers: Any, *, now_fn: Callable[[], float] = time.time) -> float:
+    """Compute dynamic cooldown from AniList/upstream X-RateLimit-Remaining and Retry-After headers."""
+    retry_after = _parse_header_number(headers, "Retry-After")
+    if retry_after is not None and retry_after > 0:
+        return max(1.0, min(65.0, retry_after))
+
+    remaining = _parse_header_number(headers, "X-RateLimit-Remaining")
+    if remaining is None:
+        return 0.0
+
+    if remaining <= 0:
+        reset_val = _parse_header_number(headers, "X-RateLimit-Reset")
+        if reset_val is not None:
+            delay = (reset_val - now_fn()) if reset_val > 1_000_000_000 else reset_val
+            return max(1.0, min(65.0, delay))
+        return 60.0
+
+    if remaining <= 5:
+        return float(6 - int(remaining))
+
+    if remaining <= 15:
+        return 1.0
+
+    return 0.0
+
+
 def request_json(
     url: str,
     *,
@@ -288,11 +370,12 @@ def request_json(
     payload: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     limiter: RateLimiter | None = None,
+    etag_cache: ETagCache | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     max_retries: int = 3,
     timeout: int = 30,
 ) -> dict[str, Any]:
-    """Perform an HTTP JSON request with polite pacing and exponential backoff on 429/5xx."""
+    """Perform an HTTP JSON request with ETag caching, dynamic rate-limit backoff, and retries."""
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req_headers = {
         "User-Agent": USER_AGENT,
@@ -303,6 +386,12 @@ def request_json(
     if payload is not None:
         req_headers["Content-Type"] = "application/json"
 
+    is_get = method.strip().upper() == "GET"
+    if is_get and etag_cache is not None and "If-None-Match" not in req_headers:
+        cached = etag_cache.get(url)
+        if cached and cached.get("etag"):
+            req_headers["If-None-Match"] = str(cached["etag"])
+
     for attempt in range(max_retries + 1):
         if limiter is not None:
             limiter.wait()
@@ -310,13 +399,27 @@ def request_json(
         req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                resp_headers = getattr(resp, "headers", None)
+                parsed = json.loads(resp.read().decode("utf-8"))
+                if is_get and etag_cache is not None:
+                    etag = _get_header_str(resp_headers, "ETag")
+                    if etag:
+                        etag_cache.set(url, etag, parsed)
+                backoff = _compute_rate_limit_backoff(resp_headers)
+                if backoff > 0:
+                    sleep_fn(backoff)
+                return parsed
         except urllib.error.HTTPError as exc:
+            if exc.code == 304:
+                if etag_cache is not None:
+                    cached = etag_cache.get(url)
+                    if cached and "data" in cached:
+                        return cached["data"]
+                raise RuntimeError(f"HTTP 304 Not Modified without cached payload for {url}") from exc
             retryable = exc.code in (429, 500, 502, 503, 504)
             if not retryable or attempt >= max_retries:
                 raise RuntimeError(f"HTTP {exc.code} requesting {url}: {exc.reason}") from exc
-            retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            delay = _compute_retry_delay(retry_after, attempt)
+            delay = _compute_retry_delay(exc.headers, attempt)
             sleep_fn(delay)
         except urllib.error.URLError as exc:
             # Avoid long stalls when an upstream host is unreachable/timing out
@@ -327,12 +430,24 @@ def request_json(
     raise RuntimeError(f"Exhausted retries requesting {url}")
 
 
-def _compute_retry_delay(retry_after: str | None, attempt: int) -> float:
+def _compute_retry_delay(headers_or_retry_after: Any, attempt: int, *, now_fn: Callable[[], float] = time.time) -> float:
+    retry_after: str | None = None
+    reset_val: float | None = None
+    if isinstance(headers_or_retry_after, str):
+        retry_after = headers_or_retry_after
+    elif headers_or_retry_after is not None and hasattr(headers_or_retry_after, "get"):
+        retry_after = _get_header_str(headers_or_retry_after, "Retry-After")
+        reset_val = _parse_header_number(headers_or_retry_after, "X-RateLimit-Reset")
+
     if retry_after:
         try:
             return max(1.0, min(65.0, float(retry_after)))
         except ValueError:
             pass
+    if reset_val is not None:
+        delay = (reset_val - now_fn()) if reset_val > 1_000_000_000 else reset_val
+        if delay > 0:
+            return max(1.0, min(65.0, delay))
     return min(30.0, float(2 ** (attempt + 1)))
 
 
@@ -511,6 +626,8 @@ def fetch_jikan_season(
     include_adult: bool = False,
     request_fn: RequestFn = request_json,
     limiter: RateLimiter | None = None,
+    etag_cache: ETagCache | None = None,
+    force_include_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch seasonal anime from official MAL API v2 (if MAL_CLIENT_ID is set) or Jikan v4."""
     mal_client_id = os.environ.get("MAL_CLIENT_ID", "").strip()
@@ -528,6 +645,9 @@ def fetch_jikan_season(
     seen_ids: set[int] = set()
     entries: list[dict[str, Any]] = []
     page = 1
+    req_kwargs: dict[str, Any] = {"limiter": limiter}
+    if etag_cache is not None:
+        req_kwargs["etag_cache"] = etag_cache
 
     while True:
         params: dict[str, Any] = {"page": page, "limit": 25}
@@ -538,15 +658,17 @@ def fetch_jikan_season(
 
         query = urllib.parse.urlencode(params)
         url = f"{JIKAN_BASE_URL}/seasons/{year}/{season.lower()}?{query}"
-        body = request_fn(url, limiter=limiter)
+        body = request_fn(url, **req_kwargs)
 
         for raw in body.get("data") or []:
             mal_id = raw.get("mal_id")
-            if (
-                not mal_id
-                or mal_id in seen_ids
-                or not matches_mal_tag(raw, tag_name=tag_name, mal_genre_id=mal_genre_id)
-            ):
+            if not mal_id or mal_id in seen_ids:
+                continue
+            forced = bool(
+                force_include_ids
+                and ({str(mal_id), f"mal-{mal_id}", f"mal:{mal_id}"} & force_include_ids)
+            )
+            if not forced and not matches_mal_tag(raw, tag_name=tag_name, mal_genre_id=mal_genre_id):
                 continue
             seen_ids.add(mal_id)
             entries.append(raw)
@@ -564,12 +686,16 @@ def fetch_jikan_relations(
     *,
     request_fn: RequestFn = request_json,
     limiter: RateLimiter | None = None,
+    etag_cache: ETagCache | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch anime-only franchise relations for a single MAL ID from Jikan v4."""
     if os.environ.get("MAL_CLIENT_ID", "").strip():
         return []
     url = f"{JIKAN_BASE_URL}/anime/{mal_id}/relations"
-    body = request_fn(url, limiter=limiter)
+    req_kwargs: dict[str, Any] = {"limiter": limiter}
+    if etag_cache is not None:
+        req_kwargs["etag_cache"] = etag_cache
+    body = request_fn(url, **req_kwargs)
     relations: list[dict[str, Any]] = []
 
     for group in body.get("data") or []:
@@ -956,6 +1082,7 @@ def fetch_jikan_anime(
     *,
     request_fn: RequestFn = request_json,
     limiter: RateLimiter | None = None,
+    etag_cache: ETagCache | None = None,
 ) -> dict[str, Any] | None:
     """Fetch a single anime entry from Jikan v4 (or MAL API v2 if MAL_CLIENT_ID is set)."""
     mal_client_id = os.environ.get("MAL_CLIENT_ID", "").strip()
@@ -968,8 +1095,11 @@ def fetch_jikan_anime(
         return body if isinstance(body, dict) and body.get("id") else None
 
     url = f"{JIKAN_BASE_URL}/anime/{mal_id}"
+    req_kwargs: dict[str, Any] = {"limiter": limiter}
+    if etag_cache is not None:
+        req_kwargs["etag_cache"] = etag_cache
     try:
-        body = request_fn(url, limiter=limiter)
+        body = request_fn(url, **req_kwargs)
     except RuntimeError:
         return None
     data = body.get("data")
@@ -983,6 +1113,7 @@ def crosscheck_jikan_entries(
     mal_genre_id: int | None = DEFAULT_MAL_GENRE_ID,
     request_fn: RequestFn = request_json,
     limiter: RateLimiter | None = None,
+    etag_cache: ETagCache | None = None,
 ) -> None:
     """Check AniList-only candidates with mal_id against MAL/Jikan so seasonal chart misses still confirm."""
     for e in entries:
@@ -996,7 +1127,12 @@ def crosscheck_jikan_entries(
         if not (genre_set & {"Fantasy", "Sci-Fi", "Supernatural"}):
             continue
 
-        raw = fetch_jikan_anime(int(mal_id), request_fn=request_fn, limiter=limiter)
+        raw = fetch_jikan_anime(
+            int(mal_id),
+            request_fn=request_fn,
+            limiter=limiter,
+            etag_cache=etag_cache,
+        )
         if not raw or not matches_mal_tag(raw, tag_name=tag_name, mal_genre_id=mal_genre_id):
             continue
 
@@ -1022,6 +1158,38 @@ def _is_non_jp_reincarnation(entry: dict[str, Any]) -> bool:
     )
 
 
+VALID_ISEKAI_TYPES = {"standard", "reverse", "vrmmo_trapped"}
+
+
+def _entry_override_candidates(entry: dict[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    if entry.get("id"):
+        candidates.append(str(entry["id"]))
+    mal_id = entry.get("mal_id")
+    if mal_id:
+        candidates.extend([f"mal-{mal_id}", f"mal:{mal_id}", str(mal_id)])
+    al_id = entry.get("anilist_id")
+    if al_id:
+        candidates.extend([f"al-{al_id}", f"al:{al_id}", str(al_id)])
+    return candidates
+
+
+def _lookup_override(mapping: dict[str, Any] | None, entry: dict[str, Any]) -> tuple[bool, Any]:
+    if not mapping:
+        return False, None
+    for key in _entry_override_candidates(entry):
+        if key in mapping:
+            return True, mapping[key]
+    return False, None
+
+
+def is_force_included(entry: dict[str, Any], overrides: dict[str, dict[str, Any]] | None) -> bool:
+    if not overrides:
+        return False
+    found, val = _lookup_override(overrides.get("force_include"), entry)
+    return found and bool(val)
+
+
 def filter_post_merge_entries(
     entries: list[dict[str, Any]],
     verified_isekai_map: dict[int, str],
@@ -1029,17 +1197,28 @@ def filter_post_merge_entries(
     use_isekai_classifier: bool = True,
     exclude_nsfw: bool = False,
     require_mal_crosscheck: bool = True,
+    overrides: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Apply post-merge franchise movie exclusion, prequel inheritance, genre floor, and NSFW filter."""
+    """Apply curated overrides, franchise movie exclusion, prequel inheritance, genre floor, and NSFW filter."""
     verified_ids = set(verified_isekai_map.keys())
     kept: list[dict[str, Any]] = []
+    force_include = (overrides or {}).get("force_include") or {}
+    force_exclude = (overrides or {}).get("force_exclude") or {}
+    type_overrides = (overrides or {}).get("type_overrides") or {}
 
     for e in entries:
-        genre_set = {g.strip() for g in (e.get("genres") or "").split(",") if g.strip()}
-        if exclude_nsfw and "Hentai" in genre_set:
+        excl_found, excl_val = _lookup_override(force_exclude, e)
+        if excl_found and bool(excl_val):
             continue
 
-        if use_isekai_classifier:
+        incl_found, incl_val = _lookup_override(force_include, e)
+        forced_in = incl_found and bool(incl_val)
+
+        genre_set = {g.strip() for g in (e.get("genres") or "").split(",") if g.strip()}
+        if exclude_nsfw and "Hentai" in genre_set and not forced_in:
+            continue
+
+        if use_isekai_classifier and not forced_in:
             if e.get("format") in {"MOVIE", "OVA", "SPECIAL"}:
                 parents = [r for r in (e.get("relations") or []) if r.get("relation_type") == "PARENT"]
                 parent_ids = [rid for r in parents for rid in (r.get("anilist_id"), r.get("mal_id")) if rid]
@@ -1065,6 +1244,18 @@ def filter_post_merge_entries(
                     al_rank = e.get("_al_isekai_rank") or 0
                     if al_rank < 75 and not _is_non_jp_reincarnation(e):
                         continue
+
+        if forced_in and isinstance(incl_val, dict):
+            forced_type = str(incl_val.get("isekai_type") or "").strip().lower()
+            if forced_type in VALID_ISEKAI_TYPES:
+                e["isekai_type"] = forced_type
+
+        t_found, t_val = _lookup_override(type_overrides, e)
+        if t_found and t_val:
+            raw_type = t_val.get("isekai_type") if isinstance(t_val, dict) else t_val
+            clean_type = str(raw_type or "").strip().lower()
+            if clean_type in VALID_ISEKAI_TYPES:
+                e["isekai_type"] = clean_type
 
         e.pop("_al_isekai_rank", None)
         e.pop("_al_reincarnation_rank", None)
@@ -1109,16 +1300,51 @@ def _format_relations_summary(relations: list[dict[str, Any]]) -> str:
     return "; ".join(parts)
 
 
+_AIRING_STATUS_BADGES = {
+    "RELEASING": ("Releasing", "brightgreen"),
+    "CURRENTLY AIRING": ("Releasing", "brightgreen"),
+    "CURRENTLY_AIRING": ("Releasing", "brightgreen"),
+    "NOT_YET_RELEASED": ("Upcoming", "blue"),
+    "NOT YET AIRED": ("Upcoming", "blue"),
+    "NOT_YET_AIRED": ("Upcoming", "blue"),
+    "FINISHED": ("Finished", "lightgrey"),
+    "FINISHED AIRING": ("Finished", "lightgrey"),
+    "FINISHED_AIRING": ("Finished", "lightgrey"),
+    "HIATUS": ("Hiatus", "orange"),
+    "CANCELLED": ("Cancelled", "red"),
+}
+
+
+def format_airing_status_badge(status: str | None) -> str:
+    """Return a compact shields.io status badge for current/upcoming season tables."""
+    if not status:
+        return ""
+    norm = status.strip().upper()
+    info = _AIRING_STATUS_BADGES.get(norm)
+    if not info:
+        return ""
+    label, color = info
+    return f"![{label}](https://img.shields.io/badge/{label}-{color}?style=flat-square)"
+
+
 def format_premiere_for_markdown(
     premiered_on: str | None,
     broadcast_day: str | None = None,
+    *,
+    status: str | None = None,
+    include_status: bool = False,
 ) -> str:
-    """Format premiere date and optional broadcast day for current-year Markdown tables."""
+    """Format premiere date, optional broadcast day, and optional airing status badge."""
     if not premiered_on:
-        return "TBA"
-    schedule = premiered_on
-    if broadcast_day:
-        schedule = f"{schedule} ({broadcast_day})"
+        schedule = "TBA"
+    else:
+        schedule = premiered_on
+        if broadcast_day:
+            schedule = f"{schedule} ({broadcast_day})"
+    if include_status:
+        badge = format_airing_status_badge(status)
+        if badge:
+            return f"{schedule} {badge}"
     return schedule
 
 
@@ -1137,7 +1363,7 @@ def render_markdown(
     show_type = (tag_label.strip().lower() == "isekai") if include_type_column is None else include_type_column
     season_title = f"{dataset['season'].title()} {dataset['year']}"
     resolved_current_year = dt.datetime.now(dt.timezone.utc).year if current_year is None else current_year
-    include_premiere = int(dataset["year"]) == resolved_current_year
+    include_premiere = int(dataset["year"]) >= resolved_current_year
     sequel_count = sum(
         1 for e in entries if any(r.get("relation_type") in DERIVATIVE_RELATION_TYPES for r in (e.get("relations") or []))
     )
@@ -1175,7 +1401,7 @@ def render_markdown(
         type_label = type_labels.get(e.get("isekai_type") or "standard", "Standard")
         fmt = e.get("format") or "—"
         eps = str(e["episodes"]) if e.get("episodes") is not None else "?"
-        score = str(e["score"]) if e.get("score") is not None else "—"
+        score = f"{float(e['score']):.2f}" if e.get("score") is not None else "—"
         studio = (e.get("studio") or "—").replace("|", "\\|")
         source = (e.get("source") or "—").replace("|", "\\|")
         genres = (e.get("genres") or "—").replace("|", "\\|")
@@ -1208,6 +1434,8 @@ def render_markdown(
                 format_premiere_for_markdown(
                     e.get("premiered_on"),
                     e.get("broadcast_day"),
+                    status=e.get("status"),
+                    include_status=True,
                 )
             )
         row.extend([rel_summary, links_str])
@@ -1253,14 +1481,25 @@ def render_mal_xml(entries: list[dict[str, Any]]) -> str:
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
 
 
+def _write_if_changed(path: Path, content: str) -> None:
+    if path.exists():
+        try:
+            if path.read_text(encoding="utf-8") == content:
+                return
+        except OSError:
+            pass
+    offline_db.atomic_write_text(path, content)
+
+
 def write_outputs(
     dataset: dict[str, Any],
     out_dir: Path,
     *,
     include_mal_xml: bool = False,
     include_type_column: bool | None = None,
+    upstream_failed: bool = False,
 ) -> dict[str, Path]:
-    """Write .json, .csv, .md, and optional .xml artifacts to out_dir."""
+    """Write .json, .csv, .md, and optional .xml artifacts to out_dir atomically, skipping no-ops."""
     out_dir.mkdir(parents=True, exist_ok=True)
     slug = dataset["slug"]
     tag_slug = dataset.get("tag_slug") or "isekai"
@@ -1268,66 +1507,92 @@ def write_outputs(
     written: dict[str, Path] = {}
 
     json_path = out_dir / f"{prefix}.json"
-    json_path.write_text(json.dumps(dataset, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if upstream_failed and json_path.exists():
+        print(
+            f"Warning: Refusing to overwrite existing {json_path} because an upstream fetch failed.",
+            file=sys.stderr,
+        )
+        return written
+
+    effective_dataset = dict(dataset)
+    json_unchanged = False
+    if json_path.exists():
+        try:
+            existing_text = json_path.read_text(encoding="utf-8")
+            if offline_db._json_equal_ignoring_timestamp(existing_text, dataset):
+                existing_obj = json.loads(existing_text)
+                if existing_obj.get("generated_at"):
+                    effective_dataset["generated_at"] = existing_obj["generated_at"]
+                    dataset["generated_at"] = existing_obj["generated_at"]
+                json_unchanged = True
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    if not json_unchanged:
+        json_text = json.dumps(effective_dataset, indent=2, ensure_ascii=False) + "\n"
+        offline_db.atomic_write_text(json_path, json_text)
     written["json"] = json_path
 
-    csv_path = out_dir / f"{prefix}.csv"
-    with csv_path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf)
+    writer.writerow(
+        [
+            "id",
+            "mal_id",
+            "anilist_id",
+            "title",
+            "title_english",
+            "format",
+            "episodes",
+            "score",
+            "studio",
+            "source",
+            "genres",
+            "origin",
+            "status",
+            "premiered_on",
+            "is_sequel",
+            "relations",
+            "mal_url",
+            "anilist_url",
+        ]
+    )
+    for e in effective_dataset["entries"]:
         writer.writerow(
             [
-                "id",
-                "mal_id",
-                "anilist_id",
-                "title",
-                "title_english",
-                "format",
-                "episodes",
-                "score",
-                "studio",
-                "source",
-                "genres",
-                "origin",
-                "status",
-                "premiered_on",
-                "is_sequel",
-                "relations",
-                "mal_url",
-                "anilist_url",
+                e.get("id", ""),
+                e.get("mal_id") or "",
+                e.get("anilist_id") or "",
+                e.get("title", ""),
+                e.get("title_english", ""),
+                e.get("format", ""),
+                e.get("episodes") if e.get("episodes") is not None else "",
+                e.get("score") if e.get("score") is not None else "",
+                e.get("studio", ""),
+                e.get("source", ""),
+                e.get("genres", ""),
+                e.get("origin", ""),
+                e.get("status", ""),
+                e.get("premiered_on") or "",
+                "true" if e.get("is_sequel") else "false",
+                _format_relations_summary(e.get("relations") or []),
+                e.get("mal_url", ""),
+                e.get("anilist_url", ""),
             ]
         )
-        for e in dataset["entries"]:
-            writer.writerow(
-                [
-                    e.get("id", ""),
-                    e.get("mal_id") or "",
-                    e.get("anilist_id") or "",
-                    e.get("title", ""),
-                    e.get("title_english", ""),
-                    e.get("format", ""),
-                    e.get("episodes") if e.get("episodes") is not None else "",
-                    e.get("score") if e.get("score") is not None else "",
-                    e.get("studio", ""),
-                    e.get("source", ""),
-                    e.get("genres", ""),
-                    e.get("origin", ""),
-                    e.get("status", ""),
-                    e.get("premiered_on") or "",
-                    "true" if e.get("is_sequel") else "false",
-                    _format_relations_summary(e.get("relations") or []),
-                    e.get("mal_url", ""),
-                    e.get("anilist_url", ""),
-                ]
-            )
+    csv_path = out_dir / f"{prefix}.csv"
+    _write_if_changed(csv_path, csv_buf.getvalue())
     written["csv"] = csv_path
 
     md_path = out_dir / f"{prefix}.md"
-    md_path.write_text(render_markdown(dataset, include_type_column=include_type_column), encoding="utf-8")
+    md_text = render_markdown(effective_dataset, include_type_column=include_type_column)
+    _write_if_changed(md_path, md_text)
     written["md"] = md_path
 
     if include_mal_xml:
         xml_path = out_dir / f"mal-import-{prefix}.xml"
-        xml_path.write_text(render_mal_xml(dataset["entries"]), encoding="utf-8")
+        xml_text = render_mal_xml(effective_dataset["entries"])
+        _write_if_changed(xml_path, xml_text)
         written["xml"] = xml_path
 
     return written
@@ -1429,6 +1694,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Optional output path to export an indexed SQLite (.sqlite) database.",
+    )
+    parser.add_argument(
+        "--overrides",
+        type=Path,
+        default=None,
+        help="Path to curated overrides.json (defaults to repo-root overrides.json if present).",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-scrape completed past years even if archived data already exists.",
     )
     parser.add_argument(
         "--dry-run",
@@ -1653,11 +1929,34 @@ def filter_leftovers_via_gemini(
     return kept
 
 
+def is_completed_year_archived(
+    year: int,
+    season: str,
+    *,
+    current_year: int | None = None,
+    out_json_path: Path | None = None,
+    master_db: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when year is completed (< current_year) and already archived on disk or in master_db."""
+    resolved_current_year = dt.datetime.now(dt.timezone.utc).year if current_year is None else current_year
+    if year >= resolved_current_year:
+        return False
+    if out_json_path is not None and out_json_path.exists():
+        return True
+    if master_db:
+        covered = {str(s).strip().upper() for s in (master_db.get("seasons_covered") or []) if str(s).strip()}
+        if season.strip().upper() == "ALL":
+            return all(f"{s} {year}" in covered for s in SEASON_ORDER)
+        return f"{season.strip().upper()} {year}" in covered
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     global USER_AGENT
     args = parse_args(argv)
     config = offline_db.load_config(args.config)
     settings = resolve_effective_settings(args, config)
+    overrides = offline_db.load_overrides(args.overrides)
 
     tag_name = settings["tag_name"]
     mal_genre_id = settings["mal_genre_id"]
@@ -1670,7 +1969,8 @@ def main(argv: list[str] | None = None) -> int:
     db_dir: Path = settings["db_dir"]
     db_name: str = settings["db_name"]
     USER_AGENT = f"{db_name}/1.0 (+{settings['repo_url']})"
-    verified_isekai_map = load_verified_isekai_map(db_dir / f"{db_name}.json")
+    db_json_path = db_dir / f"{db_name}.json"
+    verified_isekai_map = load_verified_isekai_map(db_json_path)
 
     season, year = resolve_season(
         season=args.season,
@@ -1685,9 +1985,31 @@ def main(argv: list[str] | None = None) -> int:
         slug = f"{season.lower()}-{year}"
         target_seasons = (season,)
 
+    out_dir = args.out_dir or Path("dist") / f"{tag_slug}-{slug}"
+    out_json_path = out_dir / f"{tag_slug}-{slug}.json"
+    existing_db_for_freeze = offline_db.load_master_db(db_json_path) if db_json_path.exists() else None
+    if not args.force and is_completed_year_archived(
+        year,
+        season,
+        out_json_path=out_json_path,
+        master_db=existing_db_for_freeze,
+    ):
+        print(
+            f"[SKIP] {season} {year} ({tag_name}) is a completed year and already archived "
+            f"(use --force to re-scrape).",
+            flush=True,
+        )
+        return 0
+
     # Pace Jikan at ~1 req/s (well below 3 req/s & 60 req/min) to avoid 429s
     jikan_limiter = RateLimiter(1.5)
     anilist_limiter = RateLimiter(0.75)
+    jikan_etag_cache = ETagCache(Path(".cache/jikan-etags.json") if not args.dry_run else None)
+    force_include_ids = {
+        str(k).strip()
+        for k, v in (overrides.get("force_include") or {}).items()
+        if v
+    }
 
     sources_used_set: list[str] = []
     source_errors: list[str] = []
@@ -1702,15 +2024,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.source in ("both", "jikan"):
             print(f"[{cur_season} {year}] Fetching Jikan...", flush=True)
             try:
-                jikan_raw = fetch_jikan_season(
-                    year,
-                    cur_season,
-                    tag_name=tag_name,
-                    mal_genre_id=mal_genre_id,
-                    include_continuing=include_continuing,
-                    include_adult=include_adult,
-                    limiter=jikan_limiter,
-                )
+                jikan_kwargs: dict[str, Any] = {
+                    "tag_name": tag_name,
+                    "mal_genre_id": mal_genre_id,
+                    "include_continuing": include_continuing,
+                    "include_adult": include_adult,
+                    "limiter": jikan_limiter,
+                }
+                if jikan_etag_cache.cache_path is not None:
+                    jikan_kwargs["etag_cache"] = jikan_etag_cache
+                if force_include_ids:
+                    jikan_kwargs["force_include_ids"] = force_include_ids
+                jikan_raw = fetch_jikan_season(year, cur_season, **jikan_kwargs)
                 cur_sources.append("jikan")
                 if "jikan" not in sources_used_set:
                     sources_used_set.append("jikan")
@@ -1745,7 +2070,10 @@ def main(argv: list[str] | None = None) -> int:
             if "jikan" not in cur_sources:
                 return []
             try:
-                return fetch_jikan_relations(mal_id, limiter=jikan_limiter)
+                rel_kwargs: dict[str, Any] = {"limiter": jikan_limiter}
+                if jikan_etag_cache.cache_path is not None:
+                    rel_kwargs["etag_cache"] = jikan_etag_cache
+                return fetch_jikan_relations(mal_id, **rel_kwargs)
             except RuntimeError as exc:
                 print(f"Warning: failed to fetch Jikan relations for mal_id={mal_id}: {exc}", file=sys.stderr)
                 return []
@@ -1759,12 +2087,14 @@ def main(argv: list[str] | None = None) -> int:
         if anilist_raw:
             expand_anilist_prequels(season_entries, limiter=anilist_limiter)
         if use_isekai_classifier and "jikan" in cur_sources:
-            crosscheck_jikan_entries(
-                season_entries,
-                tag_name=tag_name,
-                mal_genre_id=mal_genre_id,
-                limiter=jikan_limiter,
-            )
+            cc_kwargs: dict[str, Any] = {
+                "tag_name": tag_name,
+                "mal_genre_id": mal_genre_id,
+                "limiter": jikan_limiter,
+            }
+            if jikan_etag_cache.cache_path is not None:
+                cc_kwargs["etag_cache"] = jikan_etag_cache
+            crosscheck_jikan_entries(season_entries, **cc_kwargs)
 
         non_jp_reincarnation_ids: set[int] = set()
         for e in all_entries + season_entries:
@@ -1783,6 +2113,7 @@ def main(argv: list[str] | None = None) -> int:
             use_isekai_classifier=use_isekai_classifier,
             exclude_nsfw=exclude_nsfw,
             require_mal_crosscheck=("jikan" in cur_sources),
+            overrides=overrides,
         )
         for e in season_entries:
             for eid in (e.get("anilist_id"), e.get("mal_id")):
@@ -1799,6 +2130,9 @@ def main(argv: list[str] | None = None) -> int:
             to_check: list[dict[str, Any]] = []
             for e in season_entries:
                 if len(e.get("discovered_via") or []) >= 2:
+                    continue
+                if is_force_included(e, overrides):
+                    auto_kept.append(e)
                     continue
                 if e.get("anilist_id") in non_jp_reincarnation_ids or e.get("mal_id") in non_jp_reincarnation_ids:
                     auto_kept.append(e)
@@ -1833,6 +2167,8 @@ def main(argv: list[str] | None = None) -> int:
                 seen_keys.add(k)
                 all_entries.append(e)
 
+    jikan_etag_cache.save()
+
     sources_used = sources_used_set
     if not sources_used:
         print(f"Error: all requested sources failed ({'; '.join(source_errors)})", file=sys.stderr)
@@ -1849,18 +2185,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - [{e['format']}] ({tag}) {e['title']} -> {e.get('mal_url') or e.get('anilist_url')}")
         return 0
 
-    out_dir = args.out_dir or Path("dist") / f"{tag_slug}-{slug}"
     written = write_outputs(
         dataset,
         out_dir,
         include_mal_xml=args.mal_xml,
         include_type_column=use_isekai_classifier,
+        upstream_failed=bool(source_errors),
     )
-    print(f"Generated {dataset['count']} {tag_name} entries for {season} {year}:")
-    for kind, path in written.items():
-        print(f"  - {kind}: {path}")
+    if written:
+        print(f"Generated {dataset['count']} {tag_name} entries for {season} {year}:")
+        for kind, path in written.items():
+            print(f"  - {kind}: {path}")
 
-    db_json_path = db_dir / f"{db_name}.json"
     master_db: dict[str, Any] | None = None
     if args.update_db:
         existing_db = offline_db.load_master_db(db_json_path)

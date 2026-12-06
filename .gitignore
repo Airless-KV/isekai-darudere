@@ -8,3 +8,6 @@ venv/
 
 # Generated seasonal release outputs (master DB lives in data/)
 dist/
+
+# API ETag cache
+.cache/

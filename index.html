@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>isekai-darudere — Interactive Archive Viewer</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #273549;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+      --orange: #f97316;
+      --blue: #3b82f6;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(8px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 1rem 1.25rem;
+    }
+
+    .top-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .brand p {
+      margin: 0.15rem 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.85rem;
+    }
+
+    .nav-links a, .btn-file {
+      color: var(--text);
+      text-decoration: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 0.4rem 0.75rem;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+
+    .nav-links a:hover, .btn-file:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .controls {
+      margin-top: 1rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.9rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 0.75rem;
+      align-items: end;
+    }
+
+    .control-search {
+      grid-column: span 2;
+    }
+
+    @media (max-width: 640px) {
+      .control-search { grid-column: span 1; }
+    }
+
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    input[type="search"], select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.5rem 0.65rem;
+      font-size: 0.9rem;
+      outline: none;
+    }
+
+    input[type="search"]:focus, select:focus {
+      border-color: var(--accent);
+    }
+
+    .switch-wrap {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      padding: 0.48rem 0.65rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 0.88rem;
+      color: var(--text);
+    }
+
+    .switch-wrap input {
+      accent-color: var(--accent);
+      width: 1rem;
+      height: 1rem;
+      cursor: pointer;
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      margin: 0.9rem 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.16rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+
+    .badge-score-high { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-variant-numeric: tabular-nums; }
+    .badge-score-mid  { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); font-variant-numeric: tabular-nums; }
+    .badge-score-low  { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); font-variant-numeric: tabular-nums; }
+    .badge-score-na   { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+
+    .badge-standard { background: #334155; color: #e2e8f0; }
+    .badge-reverse  { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
+    .badge-vrmmo    { background: rgba(249, 115, 22, 0.2); color: #fdba74; }
+
+    .badge-releasing { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+    .badge-upcoming  { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+    .badge-finished  { background: #334155; color: #cbd5e1; }
+    .badge-sequel    { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
+    .badge-new       { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+
+    th, td {
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    tr:hover td {
+      background: rgba(56, 189, 248, 0.04);
+    }
+
+    .cover {
+      width: 46px;
+      height: 64px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: var(--bg);
+      display: block;
+    }
+
+    .title-main {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .title-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 0.15rem;
+    }
+
+    .links a {
+      color: var(--accent);
+      text-decoration: none;
+      font-size: 0.8rem;
+      margin-right: 0.45rem;
+    }
+
+    .links a:hover {
+      text-decoration: underline;
+    }
+
+    .empty-state {
+      padding: 2.5rem 1rem;
+      text-align: center;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container top-bar">
+      <div class="brand">
+        <h1>isekai-darudere</h1>
+        <p id="dataset-subtitle">Loading archive JSON files…</p>
+      </div>
+      <div class="nav-links">
+        <a href="README.md">README</a>
+        <a href="STATS.md">Stats</a>
+        <label class="btn-file">
+          Load JSON files
+          <input id="file-input" type="file" accept=".json" multiple hidden />
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="controls" aria-label="Filters">
+      <label class="field control-search">
+        Search Title / Studio / Genre / Synopsis
+        <input id="q" type="search" placeholder="e.g. Reincarnated, MAPPA, Fantasy, slime…" />
+      </label>
+
+      <label class="field">
+        Sort By
+        <select id="sort-by">
+          <option value="score-desc">Score (High → Low)</option>
+          <option value="score-asc">Score (Low → High)</option>
+          <option value="date-desc">Premiere (Newest)</option>
+          <option value="date-asc">Premiere (Oldest)</option>
+          <option value="title-asc">Title (A → Z)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        Origin
+        <select id="filter-origin">
+          <option value="">All Origins</option>
+          <option value="JP">JP</option>
+          <option value="CN">CN</option>
+        </select>
+      </label>
+
+      <label class="field">
+        Isekai Type
+        <select id="filter-type">
+          <option value="">All Types</option>
+          <option value="standard">Standard</option>
+          <option value="reverse">Reverse Isekai</option>
+          <option value="vrmmo_trapped">VRMMO</option>
+        </select>
+      </label>
+
+      <label class="field">
+        Format
+        <select id="filter-format">
+          <option value="">All Formats</option>
+          <option value="TV">TV</option>
+          <option value="ONA">ONA</option>
+          <option value="MOVIE">MOVIE</option>
+          <option value="OVA">OVA</option>
+          <option value="SPECIAL">SPECIAL</option>
+        </select>
+      </label>
+
+      <label class="field">
+        Year
+        <select id="filter-year">
+          <option value="">All Years</option>
+        </select>
+      </label>
+
+      <label class="field">
+        Airing Status
+        <select id="filter-status">
+          <option value="">All Statuses</option>
+          <option value="Releasing">Releasing</option>
+          <option value="Upcoming">Upcoming</option>
+          <option value="Finished">Finished</option>
+        </select>
+      </label>
+
+      <label class="switch-wrap">
+        <input id="hide-sequels" type="checkbox" />
+        <span>Hide Sequels</span>
+      </label>
+    </section>
+
+    <div class="status-bar">
+      <div id="result-count">0 entries</div>
+      <div id="sources-loaded"></div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Cover</th>
+            <th>Title</th>
+            <th>Type</th>
+            <th>Format</th>
+            <th>Eps</th>
+            <th>Score</th>
+            <th>Origin</th>
+            <th>Premiere / Status</th>
+            <th>Studio</th>
+            <th>Links</th>
+          </tr>
+        </thead>
+        <tbody id="results-body">
+          <tr><td colspan="10" class="empty-state">Loading entries…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const DERIVATIVE_RELS = new Set(["PREQUEL", "PARENT", "ALTERNATIVE"]);
+      const TYPE_LABELS = {
+        standard: ["Standard", "badge-standard"],
+        reverse: ["Reverse Isekai", "badge-reverse"],
+        vrmmo_trapped: ["VRMMO", "badge-vrmmo"],
+      };
+
+      const state = {
+        allEntries: [],
+        loadedFiles: [],
+      };
+
+      const els = {
+        q: document.getElementById("q"),
+        sortBy: document.getElementById("sort-by"),
+        origin: document.getElementById("filter-origin"),
+        type: document.getElementById("filter-type"),
+        format: document.getElementById("filter-format"),
+        year: document.getElementById("filter-year"),
+        status: document.getElementById("filter-status"),
+        hideSequels: document.getElementById("hide-sequels"),
+        body: document.getElementById("results-body"),
+        count: document.getElementById("result-count"),
+        sources: document.getElementById("sources-loaded"),
+        subtitle: document.getElementById("dataset-subtitle"),
+        fileInput: document.getElementById("file-input"),
+      };
+
+      function esc(val) {
+        return String(val ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeUrl(url) {
+        if (!url) return "";
+        try {
+          const parsed = new URL(String(url), window.location.href);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return parsed.href;
+          }
+        } catch (_) {}
+        return "";
+      }
+
+      function inferYear(entry) {
+        if (typeof entry.year === "number" && entry.year > 0) return entry.year;
+        const p = String(entry.premiered_on || "");
+        if (/^\d{4}/.test(p)) return Number(p.slice(0, 4));
+        return null;
+      }
+
+      function normalizeStatus(raw) {
+        const s = String(raw || "").trim().toUpperCase();
+        if (s === "RELEASING" || s === "CURRENTLY AIRING" || s === "CURRENTLY_AIRING") return "Releasing";
+        if (s === "NOT_YET_RELEASED" || s === "NOT YET AIRED" || s === "NOT_YET_AIRED") return "Upcoming";
+        if (s === "FINISHED" || s === "FINISHED AIRING" || s === "FINISHED_AIRING") return "Finished";
+        return "";
+      }
+
+      function isSequel(entry) {
+        if (entry.is_sequel) return true;
+        const rels = Array.isArray(entry.relations) ? entry.relations : [];
+        return rels.some((r) => DERIVATIVE_RELS.has(String(r.relation_type || "").toUpperCase()));
+      }
+
+      function dedupeEntries(batches) {
+        const map = new Map();
+        const result = [];
+
+        for (const { data, label } of batches) {
+          const list = Array.isArray(data.entries) ? data.entries : [];
+          if (list.length) state.loadedFiles.push(label);
+          for (const raw of list) {
+            const entry = { ...raw };
+            if (!entry.year) {
+              const yr = inferYear(entry) || (typeof data.year === "number" ? data.year : null);
+              if (yr) entry.year = yr;
+            }
+            if (!entry.season && data.season && data.season !== "ALL") {
+              entry.season = data.season;
+            }
+
+            const key =
+              (entry.mal_id ? `mal:${entry.mal_id}` : null) ||
+              (entry.anilist_id ? `al:${entry.anilist_id}` : null) ||
+              (entry.id ? `id:${entry.id}` : null) ||
+              `t:${String(entry.title || "").toLowerCase()}:${entry.year || ""}`;
+
+            if (!map.has(key)) {
+              map.set(key, entry);
+              result.push(entry);
+            } else {
+              const prev = map.get(key);
+              for (const f of [
+                "mal_id", "anilist_id", "title", "title_english", "title_native",
+                "format", "status", "episodes", "score", "studio", "source",
+                "genres", "origin", "premiered_on", "isekai_type", "cover_url",
+                "mal_url", "anilist_url", "synopsis", "year", "season"
+              ]) {
+                if ((prev[f] == null || prev[f] === "" || prev[f] === "UNKNOWN") &&
+                    entry[f] != null && entry[f] !== "" && entry[f] !== "UNKNOWN") {
+                  prev[f] = entry[f];
+                }
+              }
+              if ((!prev.relations || !prev.relations.length) && Array.isArray(entry.relations) && entry.relations.length) {
+                prev.relations = entry.relations;
+              }
+              prev.is_sequel = Boolean(prev.is_sequel || entry.is_sequel);
+            }
+          }
+        }
+        return result;
+      }
+
+      function populateDynamicFilters(entries) {
+        const years = [...new Set(entries.map(inferYear).filter(Boolean))].sort((a, b) => b - a);
+        const curYear = els.year.value;
+        els.year.innerHTML = `<option value="">All Years</option>` +
+          years.map((y) => `<option value="${y}">${y}</option>`).join("");
+        if (years.map(String).includes(curYear)) els.year.value = curYear;
+
+        const origins = [...new Set(entries.map((e) => (e.origin || "").trim().toUpperCase()).filter(Boolean))].sort();
+        const curOrigin = els.origin.value;
+        els.origin.innerHTML = `<option value="">All Origins</option>` +
+          origins.map((o) => `<option value="${esc(o)}">${esc(o)}</option>`).join("");
+        if (origins.includes(curOrigin)) els.origin.value = curOrigin;
+      }
+
+      function render() {
+        const q = els.q.value.trim().toLowerCase();
+        const origin = els.origin.value;
+        const type = els.type.value;
+        const fmt = els.format.value;
+        const year = els.year.value ? Number(els.year.value) : null;
+        const status = els.status.value;
+        const hideSequels = els.hideSequels.checked;
+        const sortBy = els.sortBy.value;
+
+        let items = state.allEntries.filter((e) => {
+          if (hideSequels && isSequel(e)) return false;
+          if (origin && (e.origin || "").trim().toUpperCase() !== origin) return false;
+          if (type && (e.isekai_type || "standard") !== type) return false;
+          if (fmt && (e.format || "").toUpperCase() !== fmt) return false;
+          if (year && inferYear(e) !== year) return false;
+          if (status && normalizeStatus(e.status) !== status) return false;
+          if (q) {
+            const hay = [
+              e.title,
+              e.title_english,
+              e.title_native,
+              e.studio,
+              e.genres,
+              e.synopsis,
+            ].join(" ").toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        items.sort((a, b) => {
+          if (sortBy === "score-desc") {
+            return (b.score ?? -1) - (a.score ?? -1) || String(a.title || "").localeCompare(String(b.title || ""));
+          }
+          if (sortBy === "score-asc") {
+            return (a.score ?? 999) - (b.score ?? 999) || String(a.title || "").localeCompare(String(b.title || ""));
+          }
+          if (sortBy === "date-desc") {
+            return String(b.premiered_on || "0000-00-00").localeCompare(String(a.premiered_on || "0000-00-00"));
+          }
+          if (sortBy === "date-asc") {
+            return String(a.premiered_on || "9999-99-99").localeCompare(String(b.premiered_on || "9999-99-99"));
+          }
+          return String(a.title_english || a.title || "").localeCompare(String(b.title_english || b.title || ""));
+        });
+
+        els.count.textContent = `Showing ${items.length} of ${state.allEntries.length} entries`;
+
+        if (!items.length) {
+          els.body.innerHTML = `<tr><td colspan="10" class="empty-state">No entries match the current filters.</td></tr>`;
+          return;
+        }
+
+        const rows = items.map((e) => {
+          const title = esc(e.title_english || e.title || "Untitled");
+          const subTitle = e.title_english && e.title && e.title_english !== e.title ? esc(e.title) : "";
+          const cover = safeUrl(e.cover_url);
+          const coverHtml = cover
+            ? `<img class="cover" src="${esc(cover)}" alt="" loading="lazy" />`
+            : `<div class="cover"></div>`;
+
+          const [typeText, typeCls] = TYPE_LABELS[e.isekai_type || "standard"] || TYPE_LABELS.standard;
+          const seqBadge = isSequel(e)
+            ? `<span class="badge badge-sequel">Sequel</span>`
+            : `<span class="badge badge-new">New</span>`;
+
+          let scoreHtml = `<span class="badge badge-score-na">—</span>`;
+          if (typeof e.score === "number" && !Number.isNaN(e.score)) {
+            const val = e.score.toFixed(2);
+            const cls = e.score >= 7.5 ? "badge-score-high" : (e.score >= 6.0 ? "badge-score-mid" : "badge-score-low");
+            scoreHtml = `<span class="badge ${cls}">${val}</span>`;
+          }
+
+          const normStatus = normalizeStatus(e.status);
+          const statusCls = normStatus ? `badge-${normStatus.toLowerCase()}` : "";
+          const statusBadge = normStatus ? `<span class="badge ${statusCls}">${esc(normStatus)}</span>` : "";
+          const prem = esc(e.premiered_on || (e.year ? String(e.year) : "TBA"));
+
+          const malUrl = safeUrl(e.mal_url);
+          const alUrl = safeUrl(e.anilist_url);
+          const links = [
+            malUrl ? `<a href="${esc(malUrl)}" target="_blank" rel="noopener noreferrer">MAL</a>` : "",
+            alUrl ? `<a href="${esc(alUrl)}" target="_blank" rel="noopener noreferrer">AniList</a>` : "",
+          ].filter(Boolean).join("");
+
+          return `<tr>
+            <td>${coverHtml}</td>
+            <td>
+              <div class="title-main">${title}</div>
+              ${subTitle ? `<div class="title-sub">${subTitle}</div>` : ""}
+              <div class="pill-row" style="margin-top:0.3rem;">${seqBadge}</div>
+            </td>
+            <td><span class="badge ${typeCls}">${esc(typeText)}</span></td>
+            <td>${esc(e.format || "—")}</td>
+            <td>${e.episodes != null ? esc(e.episodes) : "?"}</td>
+            <td>${scoreHtml}</td>
+            <td>${esc(e.origin || "—")}</td>
+            <td><div>${prem}</div>${statusBadge ? `<div style="margin-top:0.25rem;">${statusBadge}</div>` : ""}</td>
+            <td>${esc(e.studio || "—")}</td>
+            <td class="links">${links || "—"}</td>
+          </tr>`;
+        });
+
+        els.body.innerHTML = rows.join("");
+      }
+
+      async function fetchJsonSafe(path) {
+        const res = await fetch(path);
+        if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+        return { data: await res.json(), label: path };
+      }
+
+      async function init() {
+        const candidates = [];
+        try {
+          const manifestRes = await fetch("data/archives-manifest.json");
+          if (manifestRes.ok) {
+            const manifest = await manifestRes.json();
+            for (const arc of manifest.archives || []) {
+              if (arc && arc.path) candidates.push(arc.path);
+            }
+            if (manifest.master_db) candidates.push(manifest.master_db);
+          }
+        } catch (_) {}
+
+        if (!candidates.includes("data/isekai-offline-database.json")) {
+          candidates.push("data/isekai-offline-database.json");
+        }
+
+        const settled = await Promise.allSettled(candidates.map(fetchJsonSafe));
+        const loaded = settled
+          .filter((r) => r.status === "fulfilled")
+          .map((r) => r.value);
+
+        if (!loaded.length) {
+          els.subtitle.textContent = "Serve via HTTP (or use 'Load JSON files' for local file:// browsing)";
+          els.body.innerHTML = `<tr><td colspan="10" class="empty-state">No JSON archives could be fetched automatically. Use <strong>Load JSON files</strong> above or run <code>python3 -m http.server</code>.</td></tr>`;
+          return;
+        }
+
+        state.loadedFiles = [];
+        state.allEntries = dedupeEntries(loaded);
+        els.subtitle.textContent = `${state.allEntries.length} unique entries across ${state.loadedFiles.length} JSON file(s)`;
+        els.sources.textContent = `Loaded ${state.loadedFiles.length} file(s)`;
+        populateDynamicFilters(state.allEntries);
+        render();
+      }
+
+      els.fileInput.addEventListener("change", async (ev) => {
+        const files = [...(ev.target.files || [])];
+        if (!files.length) return;
+        const batches = [];
+        for (const f of files) {
+          try {
+            batches.push({ data: JSON.parse(await f.text()), label: f.name });
+          } catch (_) {}
+        }
+        state.loadedFiles = [];
+        state.allEntries = dedupeEntries(batches);
+        els.subtitle.textContent = `${state.allEntries.length} unique entries from ${batches.length} local file(s)`;
+        els.sources.textContent = `Loaded ${batches.length} local file(s)`;
+        populateDynamicFilters(state.allEntries);
+        render();
+      });
+
+      for (const el of [els.q, els.sortBy, els.origin, els.type, els.format, els.year, els.status, els.hideSequels]) {
+        el.addEventListener("input", render);
+        el.addEventListener("change", render);
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

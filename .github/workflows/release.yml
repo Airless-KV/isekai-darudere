@@ -47,6 +47,11 @@ on:
         description: "Optional tag/genre override (defaults to config.json)."
         required: false
         type: string
+      force:
+        description: "Force re-scraping completed past years even if already archived."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -106,6 +111,10 @@ jobs:
           if [ -n "${{ inputs.tag }}" ]; then
             TAG_ARG="--tag ${{ inputs.tag }}"
           fi
+          FORCE_ARG=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            FORCE_ARG="--force"
+          fi
 
           mkdir -p dist/release
 
@@ -113,9 +122,10 @@ jobs:
             if [ "${{ github.event.schedule }}" = "0 0 30 3,6,9,12 *" ] && [ "$(date +%-m)" -eq 12 ]; then
               year=$(date +%Y)
               for s in winter spring summer fall; do
-                python3 scripts/generate_anime_db.py --mal-xml --update-db --season "$s" --year "$year" --out-dir "dist/release" $TAG_ARG
+                python3 scripts/generate_anime_db.py --mal-xml --update-db --season "$s" --year "$year" --out-dir "dist/release" $TAG_ARG $FORCE_ARG
               done
-              python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$year" --out-dir "dist/release" $TAG_ARG
+              python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$year" --out-dir "dist/release" $TAG_ARG $FORCE_ARG
+              python3 scripts/generate_anime_db.py --mal-xml --update-db --next-season --out-dir "dist/release" $TAG_ARG $FORCE_ARG
             else
               ARGS="--mal-xml --update-db --out-dir dist/release"
               if [ -n "${{ inputs.season }}" ] && [ "${{ inputs.season }}" != "current" ]; then
@@ -126,7 +136,10 @@ jobs:
               else
                 ARGS="$ARGS --include-continuing"
               fi
-              python3 scripts/generate_anime_db.py $ARGS $TAG_ARG
+              python3 scripts/generate_anime_db.py $ARGS $TAG_ARG $FORCE_ARG
+              if [ "${{ github.event_name }}" = "schedule" ] && [ -z "${{ inputs.year }}" ]; then
+                python3 scripts/generate_anime_db.py --mal-xml --update-db --next-season --out-dir "dist/release" $TAG_ARG $FORCE_ARG
+              fi
             fi
           else
             current_year=$(date +%Y)
@@ -150,7 +163,7 @@ jobs:
                   decade_end="$current_year"
                 fi
                 for y in $(seq "$decade_start" "$decade_end"); do
-                  python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$y" --out-dir "dist/release" $TAG_ARG
+                  python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$y" --out-dir "dist/release" $TAG_ARG $FORCE_ARG
                 done
               done
             fi
@@ -170,12 +183,14 @@ jobs:
               fi
               for y in $years; do
                 for s in winter spring summer fall; do
-                  python3 scripts/generate_anime_db.py --mal-xml --update-db --season "$s" --year "$y" --out-dir "dist/release" $TAG_ARG
+                  python3 scripts/generate_anime_db.py --mal-xml --update-db --season "$s" --year "$y" --out-dir "dist/release" $TAG_ARG $FORCE_ARG
                 done
-                python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$y" --out-dir "dist/release" $TAG_ARG
+                python3 scripts/generate_anime_db.py --mal-xml --update-db --compile-year --year "$y" --out-dir "dist/release" $TAG_ARG $FORCE_ARG
               done
             fi
           fi
+
+          python3 scripts/generate_docs.py || true
 
           DB_JSON="${{ steps.cfg.outputs.db_dir }}/${{ steps.cfg.outputs.db_name }}.json"
           DB_JSONL="${{ steps.cfg.outputs.db_dir }}/${{ steps.cfg.outputs.db_name }}.jsonl"
@@ -188,19 +203,19 @@ jobs:
           fi
           ls -la dist/release
 
-      - name: Commit updated master database
+      - name: Commit updated master database and docs
         if: github.ref_type == 'branch'
         run: |
           DB_DIR="${{ steps.cfg.outputs.db_dir }}"
-          if [ -d "$DB_DIR" ] && [ -n "$(git status --porcelain "$DB_DIR")" ]; then
+          if [ -n "$(git status --porcelain "$DB_DIR" README.md STATS.md)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add "$DB_DIR"/*.json "$DB_DIR"/*.jsonl
+            git add "$DB_DIR"/*.json "$DB_DIR"/*.jsonl README.md STATS.md
             git commit -m "chore(data): update ${{ steps.cfg.outputs.db_name }} [skip ci]"
             git pull --rebase origin "${{ github.ref_name }}"
             git push origin "HEAD:${{ github.ref_name }}"
           else
-            echo "No master database changes to commit."
+            echo "No master database or doc changes to commit."
           fi
 
       - name: Determine release tag

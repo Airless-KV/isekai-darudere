@@ -33,6 +33,53 @@ _TYPE_BADGE_COLORS = {
 }
 
 
+def atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write UTF-8 text to path via a temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=path.suffix or ".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_overrides(overrides_path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load curated overrides.json (force_include, force_exclude, type_overrides)."""
+    empty: dict[str, dict[str, Any]] = {
+        "force_include": {},
+        "force_exclude": {},
+        "type_overrides": {},
+    }
+    target: Path | None = None
+    if overrides_path is not None:
+        if not overrides_path.exists():
+            raise FileNotFoundError(f"Overrides file not found: {overrides_path}")
+        target = overrides_path
+    else:
+        for candidate in (Path("overrides.json"), Path(__file__).resolve().parent.parent / "overrides.json"):
+            if candidate.exists():
+                target = candidate
+                break
+    if target is None:
+        return empty
+
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Overrides file must contain a JSON object: {target}")
+
+    out: dict[str, dict[str, Any]] = {}
+    for section in ("force_include", "force_exclude", "type_overrides"):
+        sec_val = raw.get(section) or {}
+        if not isinstance(sec_val, dict):
+            raise ValueError(f"Overrides section '{section}' must be a JSON object: {target}")
+        out[section] = {str(k).strip(): v for k, v in sec_val.items() if str(k).strip()}
+    return out
+
+
 def _title_key(title: str | None) -> str:
     if not title:
         return ""
@@ -182,6 +229,11 @@ def _prepare_entry(
     if entry_year is not None:
         out["year"] = entry_year
     out["seasons"] = sorted(seasons, key=_season_sort_key) if seasons else []
+    out["discovered_via"] = sorted(set(out.get("discovered_via") or []))
+    out["relations"] = _merge_relations([], out.get("relations") or [])
+    out["is_sequel"] = bool(
+        out.get("is_sequel") or any(rel.get("relation_type") == "PREQUEL" for rel in out["relations"])
+    )
     return out
 
 
@@ -318,7 +370,22 @@ def upsert_entries(
             covered.add(f"{s} {year}")
 
     merged_sources = sorted(set(master_db.get("sources") or []) | set(sources))
-    timestamp = generated_at or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sorted_covered = sorted(covered, key=_season_sort_key)
+
+    unchanged = (
+        bool(master_db.get("generated_at"))
+        and master_db.get("schema_version") == SCHEMA_VERSION
+        and (master_db.get("tag") or "") == tag
+        and (master_db.get("tag_slug") or "") == tag_slug
+        and (master_db.get("sources") or []) == merged_sources
+        and (master_db.get("seasons_covered") or []) == sorted_covered
+        and (master_db.get("entries") or []) == records
+    )
+    timestamp = (
+        master_db["generated_at"]
+        if unchanged
+        else (generated_at or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    )
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -326,22 +393,40 @@ def upsert_entries(
         "tag_slug": tag_slug,
         "generated_at": timestamp,
         "sources": merged_sources,
-        "seasons_covered": sorted(covered, key=_season_sort_key),
+        "seasons_covered": sorted_covered,
         "count": len(records),
         "entries": records,
     }
 
 
+def _json_equal_ignoring_timestamp(existing_text: str, new_data: dict[str, Any]) -> bool:
+    try:
+        existing_data = json.loads(existing_text)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    if not isinstance(existing_data, dict):
+        return False
+    a = {k: v for k, v in existing_data.items() if k != "generated_at"}
+    b = {k: v for k, v in new_data.items() if k != "generated_at"}
+    return a == b
+
+
 def write_master_db(db: dict[str, Any], db_dir: Path, db_name: str) -> dict[str, Path]:
-    """Write <db_name>.json and <db_name>.jsonl into db_dir."""
+    """Write <db_name>.json and <db_name>.jsonl into db_dir atomically, skipping no-op writes."""
     db_dir.mkdir(parents=True, exist_ok=True)
     json_path = db_dir / f"{db_name}.json"
     jsonl_path = db_dir / f"{db_name}.jsonl"
 
-    json_path.write_text(json.dumps(db, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    with jsonl_path.open("w", encoding="utf-8") as fh:
-        for entry in db.get("entries") or []:
-            fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+    json_text = json.dumps(db, indent=2, ensure_ascii=False) + "\n"
+    if not (json_path.exists() and _json_equal_ignoring_timestamp(json_path.read_text(encoding="utf-8"), db)):
+        atomic_write_text(json_path, json_text)
+
+    jsonl_text = "".join(
+        json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+        for entry in (db.get("entries") or [])
+    )
+    if not (jsonl_path.exists() and jsonl_path.read_text(encoding="utf-8") == jsonl_text):
+        atomic_write_text(jsonl_path, jsonl_text)
 
     return {"json": json_path, "jsonl": jsonl_path}
 
@@ -538,10 +623,12 @@ def _format_release_table_badges(text: str) -> str:
                         try:
                             val = float(score_col)
                             sc = "brightgreen" if val >= 7.5 else ("yellow" if val >= 6.0 else "red")
+                            score_label = f"{val:.2f}"
                         except ValueError:
                             sc = "lightgrey"
+                            score_label = score_col
                         parts[score_idx] = (
-                            f"![{score_col}](https://img.shields.io/badge/{urllib.parse.quote(score_col)}-{sc}?style=for-the-badge)"
+                            f"![{score_label}](https://img.shields.io/badge/{urllib.parse.quote(score_label)}-{sc}?style=for-the-badge)"
                         )
 
                 rel_idx = col_map.get("Related")

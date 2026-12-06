@@ -1,0 +1,97 @@
+{
+  "tag": "Isekai",
+  "master_db": "data/isekai-offline-database.json",
+  "archives": [
+    {
+      "year": 2026,
+      "season": "FALL",
+      "slug": "fall-2026",
+      "count": 13,
+      "path": "dist/isekai-fall-2026/isekai-fall-2026.json"
+    },
+    {
+      "year": 2025,
+      "season": "FALL",
+      "slug": "fall-2025",
+      "count": 17,
+      "path": "dist/isekai-fall-2025/isekai-fall-2025.json"
+    },
+    {
+      "year": 2024,
+      "season": "FALL",
+      "slug": "fall-2024",
+      "count": 11,
+      "path": "dist/isekai-fall-2024/isekai-fall-2024.json"
+    },
+    {
+      "year": 2009,
+      "season": "ALL",
+      "slug": "2009",
+      "count": 15,
+      "path": "dist/isekai-2009/isekai-2009.json"
+    },
+    {
+      "year": 2008,
+      "season": "ALL",
+      "slug": "2008",
+      "count": 11,
+      "path": "dist/isekai-2008/isekai-2008.json"
+    },
+    {
+      "year": 2007,
+      "season": "ALL",
+      "slug": "2007",
+      "count": 10,
+      "path": "dist/isekai-2007/isekai-2007.json"
+    },
+    {
+      "year": 2006,
+      "season": "ALL",
+      "slug": "2006",
+      "count": 15,
+      "path": "dist/isekai-2006/isekai-2006.json"
+    },
+    {
+      "year": 2005,
+      "season": "ALL",
+      "slug": "2005",
+      "count": 14,
+      "path": "dist/isekai-2005/isekai-2005.json"
+    },
+    {
+      "year": 2004,
+      "season": "ALL",
+      "slug": "2004",
+      "count": 9,
+      "path": "dist/isekai-2004/isekai-2004.json"
+    },
+    {
+      "year": 2003,
+      "season": "ALL",
+      "slug": "2003",
+      "count": 11,
+      "path": "dist/isekai-2003/isekai-2003.json"
+    },
+    {
+      "year": 2002,
+      "season": "ALL",
+      "slug": "2002",
+      "count": 9,
+      "path": "dist/isekai-2002/isekai-2002.json"
+    },
+    {
+      "year": 2001,
+      "season": "ALL",
+      "slug": "2001",
+      "count": 4,
+      "path": "dist/isekai-2001/isekai-2001.json"
+    },
+    {
+      "year": 2000,
+      "season": "ALL",
+      "slug": "2000",
+      "count": 8,
+      "path": "dist/isekai-2000/isekai-2000.json"
+    }
+  ]
+}

@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_anime_db as gen  # noqa: E402
+import generate_docs as docs  # noqa: E402
 import offline_db  # noqa: E402
 
 
@@ -628,9 +629,9 @@ class OfflineDatabaseTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            # Verify header-aware release notes badges work without Type column
+            # Verify header-aware release notes badges work without Type column and pad scores to 2 decimals
             notes = offline_db.build_release_notes(list(out_dir.glob("*.md")))
-            self.assertIn("https://img.shields.io/badge/8.2-brightgreen", notes)
+            self.assertIn("https://img.shields.io/badge/8.20-brightgreen", notes)
             self.assertIn("https://img.shields.io/badge/New%20Anime-brightgreen", notes)
 
 
@@ -856,6 +857,7 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
                     "source": "Manga",
                     "genres": "Fantasy",
                     "origin": "JP",
+                    "status": "RELEASING",
                     "premiered_on": "2025-10-10",
                     "broadcast_day": "Fridays",
                     "relations": [],
@@ -871,6 +873,7 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
                     "source": "Light Novel",
                     "genres": "Fantasy",
                     "origin": "JP",
+                    "status": "FINISHED",
                     "premiered_on": "2025-10-04",
                     "broadcast_day": "Saturdays",
                     "relations": [],
@@ -886,6 +889,7 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
                     "source": "Original",
                     "genres": "Fantasy",
                     "origin": "JP",
+                    "status": "NOT_YET_RELEASED",
                     "premiered_on": None,
                     "broadcast_day": "",
                     "relations": [],
@@ -894,11 +898,13 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
             ],
         )
 
-        # Past year (2025 != 2026): 12 columns, no Premiere / Broadcast column, chronological row order
+        # Past year (2025 < 2026): 12 columns, no Premiere / Broadcast column, padded scores, chronological row order
         md_past = gen.render_markdown(dataset, current_year=2026)
         self.assertNotIn("Premiere / Broadcast", md_past)
         self.assertNotIn("Oct 2025", md_past)
         self.assertNotIn("2025-10-04", md_past)
+        self.assertIn("| 7.50 |", md_past)
+        self.assertIn("| 7.00 |", md_past)
         table_lines_past = [line for line in md_past.splitlines() if line.startswith("| ")]
         self.assertEqual(len(table_lines_past), 5)  # header + separator + 3 rows
         for line in table_lines_past:
@@ -906,21 +912,24 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
         self.assertLess(md_past.index("Alpha Show"), md_past.index("Beta Show"))
         self.assertLess(md_past.index("Beta Show"), md_past.index("Undated Show"))
 
-        # Future year (2025 != 2024): also omits Premiere / Broadcast column
+        # Future/upcoming year (year >= current_year, e.g. 2025 >= 2024): includes Premiere / Broadcast + status badges
         md_future = gen.render_markdown(dataset, current_year=2024)
-        self.assertNotIn("Premiere / Broadcast", md_future)
+        self.assertIn("Premiere / Broadcast", md_future)
+        self.assertIn("Releasing", md_future)
+        self.assertIn("Upcoming", md_future)
+        self.assertIn("Finished", md_future)
 
         # Non-isekai past year: 11 columns (omits both Type and Premiere / Broadcast)
         md_non_isekai_past = gen.render_markdown(dataset, include_type_column=False, current_year=2026)
         for line in [l for l in md_non_isekai_past.splitlines() if l.startswith("| ")]:
             self.assertEqual(len(line.strip("| ").split(" | ")), 11)
 
-        # Current year (2025 == 2025): 13 columns, exact YYYY-MM-DD (and broadcast day)
+        # Current year (2025 == 2025): 13 columns, exact YYYY-MM-DD, broadcast day, and status badges
         md_current = gen.render_markdown(dataset, current_year=2025)
         self.assertIn("Premiere / Broadcast", md_current)
-        self.assertIn("| 2025-10-04 (Saturdays) |", md_current)
-        self.assertIn("| 2025-10-10 (Fridays) |", md_current)
-        self.assertIn("| TBA |", md_current)
+        self.assertIn("2025-10-04 (Saturdays) ![Finished](https://img.shields.io/badge/Finished-lightgrey?style=flat-square)", md_current)
+        self.assertIn("2025-10-10 (Fridays) ![Releasing](https://img.shields.io/badge/Releasing-brightgreen?style=flat-square)", md_current)
+        self.assertIn("TBA ![Upcoming](https://img.shields.io/badge/Upcoming-blue?style=flat-square)", md_current)
         table_lines_current = [line for line in md_current.splitlines() if line.startswith("| ")]
         for line in table_lines_current:
             self.assertEqual(len(line.strip("| ").split(" | ")), 13)
@@ -930,10 +939,319 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
         current_year_dataset = gen.build_dataset("FALL", utc_year, ["anilist"], [dataset["entries"][1]])
         md_default_current = gen.render_markdown(current_year_dataset)
         self.assertIn("Premiere / Broadcast", md_default_current)
-        self.assertIn("| 2025-10-04 (Saturdays) |", md_default_current)
+        self.assertIn("2025-10-04 (Saturdays)", md_default_current)
 
         # JSON data retains premiered_on intact
         self.assertEqual(dataset["entries"][1]["premiered_on"], "2025-10-04")
+
+
+class ReliabilityOverridesAndDocsTests(unittest.TestCase):
+    def test_jikan_etag_if_none_match_and_304_cache_hit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "etags.json"
+            cache = gen.ETagCache(cache_path)
+
+            resp_200 = mock.MagicMock()
+            resp_200.read.return_value = b'{"data": [{"mal_id": 1}]}'
+            resp_200.headers = {"ETag": '"abc123"'}
+            resp_200.__enter__.return_value = resp_200
+            resp_200.__exit__.return_value = False
+
+            seen_headers: list[dict[str, str]] = []
+
+            def fake_urlopen(req, timeout=30):
+                seen_headers.append(dict(req.header_items()))
+                if len(seen_headers) == 1:
+                    return resp_200
+                raise urllib.error.HTTPError(
+                    url=req.full_url,
+                    code=304,
+                    msg="Not Modified",
+                    hdrs={},
+                    fp=io.BytesIO(b""),
+                )
+
+            url = "https://api.jikan.moe/v4/seasons/2026/fall?page=1&limit=25"
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                first = gen.request_json(url, etag_cache=cache)
+                cache.save()
+                reloaded_cache = gen.ETagCache(cache_path)
+                second = gen.request_json(url, etag_cache=reloaded_cache)
+
+            self.assertEqual(first, {"data": [{"mal_id": 1}]})
+            self.assertEqual(second, {"data": [{"mal_id": 1}]})
+            self.assertNotIn("If-none-match", seen_headers[0])
+            self.assertEqual(seen_headers[1].get("If-none-match"), '"abc123"')
+
+    def test_anilist_dynamic_backoff_on_low_ratelimit_remaining(self) -> None:
+        sleeps: list[float] = []
+        resp = mock.MagicMock()
+        resp.read.return_value = b'{"data": {"Page": {"media": []}}}'
+        resp.headers = {"X-RateLimit-Remaining": "2"}
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+
+        with mock.patch("urllib.request.urlopen", return_value=resp):
+            gen.request_json(
+                "https://graphql.anilist.co",
+                method="POST",
+                payload={"query": "{ Page { media { id } } }"},
+                sleep_fn=sleeps.append,
+            )
+
+        self.assertEqual(sleeps, [4.0])
+
+    def test_refuses_to_overwrite_existing_json_on_upstream_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_dir = tmp / "dist" / "isekai-fall-2026"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            json_path = out_dir / "isekai-fall-2026.json"
+            original = json.dumps({"tag": "Isekai", "count": 99, "entries": [{"id": "mal-999"}]}) + "\n"
+            json_path.write_text(original, encoding="utf-8")
+
+            with (
+                mock.patch.object(gen, "fetch_jikan_season", side_effect=RuntimeError("HTTP 504")),
+                mock.patch.object(gen, "fetch_anilist_season", return_value=[]),
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                code = gen.main(
+                    [
+                        "--season",
+                        "fall",
+                        "--year",
+                        "2026",
+                        "--out-dir",
+                        str(out_dir),
+                        "--db-dir",
+                        str(tmp / "data"),
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            self.assertEqual(json_path.read_text(encoding="utf-8"), original)
+            self.assertIn("Refusing to overwrite existing", err.getvalue())
+
+    def test_freeze_completed_years_skips_unless_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_dir = tmp / "dist" / "isekai-2020"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "isekai-2020.json").write_text('{"entries": []}\n', encoding="utf-8")
+
+            with (
+                mock.patch.object(gen, "fetch_jikan_season") as mock_jikan,
+                mock.patch.object(gen, "fetch_anilist_season") as mock_al,
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                code = gen.main(
+                    [
+                        "--compile-year",
+                        "--year",
+                        "2020",
+                        "--out-dir",
+                        str(out_dir),
+                        "--db-dir",
+                        str(tmp / "data"),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            mock_jikan.assert_not_called()
+            mock_al.assert_not_called()
+            self.assertIn("[SKIP]", out.getvalue())
+
+            with (
+                mock.patch.object(gen, "fetch_jikan_season", return_value=[]) as mock_jikan,
+                mock.patch.object(gen, "fetch_anilist_season", return_value=[]) as mock_al,
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                code_forced = gen.main(
+                    [
+                        "--compile-year",
+                        "--year",
+                        "2020",
+                        "--out-dir",
+                        str(out_dir),
+                        "--db-dir",
+                        str(tmp / "data"),
+                        "--force",
+                    ]
+                )
+            self.assertEqual(code_forced, 0)
+            self.assertEqual(mock_jikan.call_count, 4)
+            self.assertEqual(mock_al.call_count, 4)
+
+    def test_no_op_write_preserves_timestamp_and_skips_rewrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            entry = {
+                "id": "mal-1",
+                "mal_id": 1,
+                "anilist_id": 10,
+                "title": "Test Isekai",
+                "format": "TV",
+                "score": 7.5,
+                "relations": [],
+            }
+            ds1 = gen.build_dataset("FALL", 2026, ["anilist"], [entry], generated_at="2026-10-01T00:00:00Z")
+            gen.write_outputs(ds1, out_dir)
+            json_path = out_dir / "isekai-fall-2026.json"
+            mtime_before = json_path.stat().st_mtime_ns
+
+            # Second write with different generated_at but identical entries must preserve timestamp
+            ds2 = gen.build_dataset("FALL", 2026, ["anilist"], [dict(entry)], generated_at="2026-12-06T00:00:00Z")
+            gen.write_outputs(ds2, out_dir)
+            loaded = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["generated_at"], "2026-10-01T00:00:00Z")
+            self.assertEqual(json_path.stat().st_mtime_ns, mtime_before)
+
+            # Master DB upsert also preserves generated_at on no-op
+            db1 = offline_db.upsert_entries(
+                offline_db.empty_master_db(tag="Isekai", tag_slug="isekai"),
+                [entry],
+                tag="Isekai",
+                tag_slug="isekai",
+                sources=["anilist"],
+                season="FALL",
+                year=2026,
+                generated_at="2026-10-01T00:00:00Z",
+            )
+            db2 = offline_db.upsert_entries(
+                db1,
+                [dict(entry)],
+                tag="Isekai",
+                tag_slug="isekai",
+                sources=["anilist"],
+                season="FALL",
+                year=2026,
+                generated_at="2026-12-06T00:00:00Z",
+            )
+            self.assertEqual(db2["generated_at"], "2026-10-01T00:00:00Z")
+
+    def test_curated_overrides_include_exclude_and_type(self) -> None:
+        overrides = {
+            "force_include": {"mal-3": "Pinky:st. edge case"},
+            "force_exclude": {"mal-10": "Not isekai"},
+            "type_overrides": {"al-200": "vrmmo_trapped"},
+        }
+        entries = [
+            {
+                "id": "mal-3",
+                "mal_id": 3,
+                "anilist_id": 1003,
+                "title": "Pinky:st.",
+                "format": "OVA",
+                "genres": "Comedy, Slice of Life",
+                "relations": [],
+                "discovered_via": ["jikan"],
+                "isekai_type": "standard",
+            },
+            {
+                "id": "mal-10",
+                "mal_id": 10,
+                "anilist_id": 1010,
+                "title": "Excluded Show",
+                "format": "TV",
+                "genres": "Fantasy",
+                "relations": [],
+                "discovered_via": ["jikan", "anilist"],
+                "isekai_type": "standard",
+            },
+            {
+                "id": "al-200",
+                "mal_id": None,
+                "anilist_id": 200,
+                "title": "Override Type Show",
+                "format": "TV",
+                "genres": "Fantasy",
+                "relations": [],
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 80,
+                "isekai_type": "standard",
+            },
+        ]
+        kept = gen.filter_post_merge_entries(entries, {}, overrides=overrides)
+        self.assertEqual([e["title"] for e in kept], ["Pinky:st.", "Override Type Show"])
+        self.assertEqual(kept[1]["isekai_type"], "vrmmo_trapped")
+
+    def test_generate_docs_readme_stats_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "config.json").write_text(
+                json.dumps({"tag": "Isekai", "mal_genre_id": 62, "database_dir": "data", "database_name": "isekai-offline-database"}),
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text("# isekai-darudere\n\n---\n\n## Why This Exists\n\nDocs.\n", encoding="utf-8")
+
+            dist = root / "dist"
+            ds_2005 = gen.build_dataset(
+                "ALL",
+                2005,
+                ["anilist"],
+                [
+                    {
+                        "id": "mal-101",
+                        "mal_id": 101,
+                        "title": "Classic Isekai",
+                        "format": "TV",
+                        "status": "FINISHED",
+                        "score": 7.7,
+                        "studio": "Studio A",
+                        "origin": "JP",
+                        "isekai_type": "reverse",
+                        "relations": [],
+                    }
+                ],
+                generated_at="2026-01-01T00:00:00Z",
+            )
+            gen.write_outputs(ds_2005, dist / "isekai-2005")
+
+            ds_2026 = gen.build_dataset(
+                "FALL",
+                2026,
+                ["anilist"],
+                [
+                    {
+                        "id": "mal-202",
+                        "mal_id": 202,
+                        "title": "Donghua Isekai",
+                        "format": "ONA",
+                        "status": "RELEASING",
+                        "score": 8.0,
+                        "studio": "Studio CN",
+                        "origin": "CN",
+                        "premiered_on": "2026-10-05",
+                        "isekai_type": "vrmmo_trapped",
+                        "relations": [],
+                    }
+                ],
+                generated_at="2026-12-01T00:00:00Z",
+            )
+            gen.write_outputs(ds_2026, dist / "isekai-fall-2026")
+
+            updated = docs.update_all_docs(repo_root=root, today=dt.date(2026, 12, 6))
+            self.assertEqual(set(updated.keys()), {"readme", "stats", "manifest"})
+
+            readme_txt = (root / "README.md").read_text(encoding="utf-8")
+            self.assertIn("Pinned: Fall 2026", readme_txt)
+            self.assertIn("8.00", readme_txt)
+            self.assertIn("Releasing", readme_txt)
+            self.assertIn("Year-by-Year Index", readme_txt)
+            self.assertIn("dist/isekai-fall-2026/isekai-fall-2026.md", readme_txt)
+            self.assertIn("dist/isekai-2005/isekai-2005.json", readme_txt)
+
+            stats_txt = (root / "STATS.md").read_text(encoding="utf-8")
+            self.assertIn("Post-2012 Boom", stats_txt)
+            self.assertIn("JP vs. CN Growth", stats_txt)
+            self.assertIn("Top Isekai-Producing Studios", stats_txt)
+            self.assertIn("Highest-Rated Entries per Decade", stats_txt)
+            self.assertIn("7.70", stats_txt)
+
+            manifest = json.loads((root / "data" / "archives-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(manifest["archives"]), 2)
+
+            # Idempotent second run writes nothing
+            self.assertEqual(docs.update_all_docs(repo_root=root, today=dt.date(2026, 12, 6)), {})
 
 
 if __name__ == "__main__":
