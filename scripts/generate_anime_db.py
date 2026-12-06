@@ -87,10 +87,25 @@ ANIME_RELATION_TYPES = {
 DERIVATIVE_RELATION_TYPES = {"PREQUEL", "PARENT", "ALTERNATIVE"}
 
 ENTRAPMENT_PATTERN = re.compile(
-    r"\b(trapped|cannot log out|unable to log out|log out|death game|"
-    r"shut down|coma|transported into (the|a) game|stuck inside)\b",
+    r"\b(trapped (?:in|inside|within) (?:a |the |this )?(?:virtual |vr |online |video |death )?(?:game|virtual world|mmorpg|mmo)|"
+    r"cannot log out|unable to log out|can't log out|log out|"
+    r"shut down|coma|transported into (?:the|a) game|stuck inside (?:a |the )?(?:game|virtual))\b",
     re.IGNORECASE,
 )
+
+REAL_WORLD_ISEKAI_PATTERN = re.compile(
+    r"\b(this is (?:very )?real|became real|real physical world|real fantasy world|no longer a game|not a game)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_vrmmo_trapped(tag_ranks: dict[str, int], synopsis: str) -> bool:
+    """Return True when Virtual World >= 60 reflects true VRMMO entrapment rather than a real physical world."""
+    if tag_ranks.get("Virtual World", 0) < 60:
+        return False
+    if REAL_WORLD_ISEKAI_PATTERN.search(synopsis or ""):
+        return False
+    return bool(ENTRAPMENT_PATTERN.search(synopsis or ""))
 
 
 def classify_isekai(
@@ -120,10 +135,11 @@ def classify_isekai(
         return None
 
     # 3. Separate VRMMO titles into trapped vs. recreational
-    is_vrmmo = tag_ranks.get("Virtual World", 0) >= 60
-    if is_vrmmo:
-        if ENTRAPMENT_PATTERN.search(synopsis or ""):
+    if tag_ranks.get("Virtual World", 0) >= 60:
+        if _is_vrmmo_trapped(tag_ranks, synopsis):
             return "vrmmo_trapped"
+        if REAL_WORLD_ISEKAI_PATTERN.search(synopsis or ""):
+            return "standard"
         return None  # Recreational VRMMO (e.g., Bofuri, Shangri-La Frontier)
 
     return "standard"
@@ -775,11 +791,12 @@ def normalize_anilist_entry(raw: dict[str, Any]) -> dict[str, Any]:
     al_synopsis = _clean_text(raw.get("description"))
     if tag_ranks.get("Reverse Isekai", 0) >= 60:
         isekai_type = "reverse"
-    elif tag_ranks.get("Virtual World", 0) >= 60 and ENTRAPMENT_PATTERN.search(al_synopsis):
+    elif _is_vrmmo_trapped(tag_ranks, al_synopsis):
         isekai_type = "vrmmo_trapped"
     else:
         isekai_type = "standard"
     al_isekai_rank = max(tag_ranks.get("Isekai", 0), tag_ranks.get("Reverse Isekai", 0))
+    al_reincarnation_rank = tag_ranks.get("Reincarnation", 0)
 
     return {
         "id": f"mal-{mal_id}" if mal_id else f"al-{anilist_id}",
@@ -807,6 +824,7 @@ def normalize_anilist_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "relations": relations,
         "isekai_type": isekai_type,
         "_al_isekai_rank": al_isekai_rank,
+        "_al_reincarnation_rank": al_reincarnation_rank,
         "discovered_via": ["anilist"],
     }
 
@@ -847,6 +865,7 @@ def _merge_entry(jikan_entry: dict[str, Any] | None, anilist_entry: dict[str, An
             "relations": anilist_entry.get("relations") or jikan_entry.get("relations") or [],
             "isekai_type": anilist_entry.get("isekai_type") or jikan_entry.get("isekai_type") or "standard",
             "_al_isekai_rank": anilist_entry.get("_al_isekai_rank", 0),
+            "_al_reincarnation_rank": anilist_entry.get("_al_reincarnation_rank", 0),
             "discovered_via": sorted(
                 set(jikan_entry.get("discovered_via", [])) | set(anilist_entry.get("discovered_via", []))
             ),
@@ -932,6 +951,77 @@ def load_verified_isekai_map(db_path: Path) -> dict[int, str]:
     return verified
 
 
+def fetch_jikan_anime(
+    mal_id: int,
+    *,
+    request_fn: RequestFn = request_json,
+    limiter: RateLimiter | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a single anime entry from Jikan v4 (or MAL API v2 if MAL_CLIENT_ID is set)."""
+    mal_client_id = os.environ.get("MAL_CLIENT_ID", "").strip()
+    if mal_client_id:
+        url = f"{MAL_V2_BASE_URL}/anime/{mal_id}?fields=id,title,genres,broadcast,mean,start_date"
+        try:
+            body = request_fn(url, headers={"X-MAL-CLIENT-ID": mal_client_id}, limiter=limiter)
+        except RuntimeError:
+            return None
+        return body if isinstance(body, dict) and body.get("id") else None
+
+    url = f"{JIKAN_BASE_URL}/anime/{mal_id}"
+    try:
+        body = request_fn(url, limiter=limiter)
+    except RuntimeError:
+        return None
+    data = body.get("data")
+    return data if isinstance(data, dict) else None
+
+
+def crosscheck_jikan_entries(
+    entries: list[dict[str, Any]],
+    *,
+    tag_name: str = DEFAULT_TAG,
+    mal_genre_id: int | None = DEFAULT_MAL_GENRE_ID,
+    request_fn: RequestFn = request_json,
+    limiter: RateLimiter | None = None,
+) -> None:
+    """Check AniList-only candidates with mal_id against MAL/Jikan so seasonal chart misses still confirm."""
+    for e in entries:
+        discovered = set(e.get("discovered_via") or [])
+        if {"jikan", "mal"} & discovered:
+            continue
+        mal_id = e.get("mal_id")
+        if not mal_id or (e.get("_al_isekai_rank") or 0) < 40:
+            continue
+        genre_set = {g.strip() for g in (e.get("genres") or "").split(",") if g.strip()}
+        if not (genre_set & {"Fantasy", "Sci-Fi", "Supernatural"}):
+            continue
+
+        raw = fetch_jikan_anime(int(mal_id), request_fn=request_fn, limiter=limiter)
+        if not raw or not matches_mal_tag(raw, tag_name=tag_name, mal_genre_id=mal_genre_id):
+            continue
+
+        via = "mal" if "mean" in raw and "themes" not in raw else "jikan"
+        e["discovered_via"] = sorted(discovered | {via})
+        if via == "jikan":
+            if not e.get("broadcast_day"):
+                e["broadcast_day"] = (raw.get("broadcast") or {}).get("day") or ""
+            if e.get("score") is None and raw.get("score") is not None:
+                e["score"] = raw.get("score")
+            if not e.get("premiered_on"):
+                e["premiered_on"] = ((raw.get("aired") or {}).get("from") or "")[:10] or None
+
+
+def _is_non_jp_reincarnation(entry: dict[str, Any]) -> bool:
+    """Return True for non-JP titles (e.g. CN donghua) carrying both Isekai >= 40 and Reincarnation >= 60."""
+    origin = (entry.get("origin") or "").strip().upper()
+    return (
+        bool(origin)
+        and origin != "JP"
+        and (entry.get("_al_isekai_rank") or 0) >= 40
+        and (entry.get("_al_reincarnation_rank") or 0) >= 60
+    )
+
+
 def filter_post_merge_entries(
     entries: list[dict[str, Any]],
     verified_isekai_map: dict[int, str],
@@ -971,12 +1061,13 @@ def filter_post_merge_entries(
             else:
                 if not (genre_set & {"Fantasy", "Sci-Fi", "Supernatural"}):
                     continue
-                if require_mal_crosscheck and "jikan" not in (e.get("discovered_via") or []):
+                if require_mal_crosscheck and not ({"jikan", "mal"} & set(e.get("discovered_via") or [])):
                     al_rank = e.get("_al_isekai_rank") or 0
-                    if al_rank < 75:
+                    if al_rank < 75 and not _is_non_jp_reincarnation(e):
                         continue
 
         e.pop("_al_isekai_rank", None)
+        e.pop("_al_reincarnation_rank", None)
         kept.append(e)
 
     return kept
@@ -1667,12 +1758,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         if anilist_raw:
             expand_anilist_prequels(season_entries, limiter=anilist_limiter)
+        if use_isekai_classifier and "jikan" in cur_sources:
+            crosscheck_jikan_entries(
+                season_entries,
+                tag_name=tag_name,
+                mal_genre_id=mal_genre_id,
+                limiter=jikan_limiter,
+            )
 
+        non_jp_reincarnation_ids: set[int] = set()
         for e in all_entries + season_entries:
             if len(e.get("discovered_via") or []) >= 2 or (e.get("_al_isekai_rank") or 0) >= 75:
                 for eid in (e.get("anilist_id"), e.get("mal_id")):
                     if eid:
                         verified_isekai_map[eid] = e.get("isekai_type") or "standard"
+            if _is_non_jp_reincarnation(e):
+                for eid in (e.get("anilist_id"), e.get("mal_id")):
+                    if eid:
+                        non_jp_reincarnation_ids.add(eid)
 
         season_entries = filter_post_merge_entries(
             season_entries,
@@ -1696,6 +1799,9 @@ def main(argv: list[str] | None = None) -> int:
             to_check: list[dict[str, Any]] = []
             for e in season_entries:
                 if len(e.get("discovered_via") or []) >= 2:
+                    continue
+                if e.get("anilist_id") in non_jp_reincarnation_ids or e.get("mal_id") in non_jp_reincarnation_ids:
+                    auto_kept.append(e)
                     continue
                 inherited = None
                 for r in e.get("relations") or []:

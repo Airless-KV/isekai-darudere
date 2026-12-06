@@ -637,14 +637,22 @@ class OfflineDatabaseTests(unittest.TestCase):
 class ClassificationAndMarkdownTests(unittest.TestCase):
     def test_vrmmo_requires_virtual_world_tag_not_video_games(self) -> None:
         raw_last_boss = {
-            "id": 185407,
+            "id": 180523,
             "idMal": 59644,
             "title": {"romaji": "Yasei no Last Boss ga Arawareta!"},
-            "format": "TV",
+            "format": "ONA",
             "status": "FINISHED",
             "genres": ["Action", "Adventure", "Fantasy"],
-            "tags": [{"name": "Isekai", "rank": 85}, {"name": "Video Games", "rank": 70}],
-            "description": "He is trapped inside his game avatar in a real fantasy world.",
+            "tags": [
+                {"name": "Isekai", "rank": 97},
+                {"name": "Video Games", "rank": 87},
+                {"name": "Virtual World", "rank": 80},
+            ],
+            "description": (
+                "An MMO gamer awakens as the Black-Winged Tyrant, Lufas Maphaahl, rising from her sealed "
+                "fate—only to find this is very real. Now, trapped in the body of history’s most feared "
+                "conqueror, he must survive a world that wants her dead."
+            ),
             "relations": {"edges": []},
         }
         norm = gen.normalize_anilist_entry(raw_last_boss)
@@ -663,6 +671,19 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
         }
         norm_sao = gen.normalize_anilist_entry(raw_sao)
         self.assertEqual(norm_sao["isekai_type"], "vrmmo_trapped")
+
+        raw_hack = {
+            "id": 48,
+            "idMal": 48,
+            "title": {"romaji": ".hack//SIGN"},
+            "format": "TV",
+            "status": "FINISHED",
+            "genres": ["Adventure", "Fantasy", "Mystery", "Sci-Fi"],
+            "tags": [{"name": "Virtual World", "rank": 90}],
+            "description": "Tsukasa wakes up in an MMORPG called The World and is unable to log out from the game.",
+            "relations": {"edges": []},
+        }
+        self.assertEqual(gen.normalize_anilist_entry(raw_hack)["isekai_type"], "vrmmo_trapped")
 
     def test_post_merge_filters_movies_prequels_genre_floor_and_nsfw(self) -> None:
         verified_map = {100: "reverse"}
@@ -715,6 +736,37 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
                 "relations": [],
                 "discovered_via": ["anilist"],
                 "_al_isekai_rank": 80,
+                "_al_reincarnation_rank": 0,
+                "isekai_type": "standard",
+            },
+            # Non-JP donghua with Isekai >= 40 and Reincarnation >= 60 -> kept
+            {
+                "id": "mal-57353",
+                "mal_id": 57353,
+                "anilist_id": 165530,
+                "title": "Mofa Gongzhu De Xiao Fannao",
+                "format": "ONA",
+                "origin": "CN",
+                "genres": "Comedy, Fantasy, Romance",
+                "relations": [],
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 48,
+                "_al_reincarnation_rank": 60,
+                "isekai_type": "standard",
+            },
+            # Non-JP movie with Isekai < 40 -> dropped
+            {
+                "id": "mal-62497",
+                "mal_id": 62497,
+                "anilist_id": 184351,
+                "title": "Shi Wai",
+                "format": "MOVIE",
+                "origin": "CN",
+                "genres": "Action, Drama, Fantasy",
+                "relations": [],
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 20,
+                "_al_reincarnation_rank": 80,
                 "isekai_type": "standard",
             },
             # Hentai entry -> dropped when exclude_nsfw=True
@@ -732,9 +784,61 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
         ]
         kept = gen.filter_post_merge_entries(entries, verified_map, exclude_nsfw=True)
         titles = [e["title"] for e in kept]
-        self.assertEqual(titles, ["Tsubasa: Tokyo Revelations", "Kono Hon wo Nusumu Mono wa"])
+        self.assertEqual(
+            titles,
+            ["Tsubasa: Tokyo Revelations", "Kono Hon wo Nusumu Mono wa", "Mofa Gongzhu De Xiao Fannao"],
+        )
         self.assertEqual(kept[0]["isekai_type"], "reverse")
         self.assertNotIn("_al_isekai_rank", kept[1])
+        self.assertNotIn("_al_reincarnation_rank", kept[2])
+
+    def test_crosscheck_jikan_entries_confirms_mal_isekai_missed_by_season_chart(self) -> None:
+        entries = [
+            {
+                "id": "mal-58515",
+                "mal_id": 58515,
+                "anilist_id": 176298,
+                "title": "Kekkon Yubiwa Monogatari II",
+                "genres": "Adventure, Comedy, Ecchi, Fantasy, Romance",
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 79,
+                "broadcast_day": "",
+                "score": 6.4,
+            },
+            {
+                "id": "mal-60303",
+                "mal_id": 60303,
+                "anilist_id": 184322,
+                "title": "Unlimited Gacha",
+                "genres": "Action, Adventure, Fantasy",
+                "discovered_via": ["anilist"],
+                "_al_isekai_rank": 60,
+                "broadcast_day": "",
+                "score": 7.0,
+            },
+        ]
+
+        def fake_req(url: str, **kwargs):
+            if url.endswith("/anime/58515"):
+                return {
+                    "data": {
+                        "mal_id": 58515,
+                        "themes": [{"mal_id": 62, "name": "Isekai"}],
+                        "broadcast": {"day": "Saturdays"},
+                    }
+                }
+            return {
+                "data": {
+                    "mal_id": 60303,
+                    "themes": [],
+                    "broadcast": {"day": "Fridays"},
+                }
+            }
+
+        gen.crosscheck_jikan_entries(entries, request_fn=fake_req)
+        self.assertEqual(entries[0]["discovered_via"], ["anilist", "jikan"])
+        self.assertEqual(entries[0]["broadcast_day"], "Saturdays")
+        self.assertEqual(entries[1]["discovered_via"], ["anilist"])
 
     def test_render_markdown_omits_premiere_column_for_non_current_year(self) -> None:
         dataset = gen.build_dataset(
