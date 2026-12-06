@@ -2,7 +2,7 @@
   "schema_version": 1,
   "tag": "Isekai",
   "tag_slug": "isekai",
-  "generated_at": "2026-12-06T06:02:41Z",
+  "generated_at": "2026-12-06T06:23:57Z",
   "sources": [
     "anilist",
     "jikan"
@@ -904,7 +904,8 @@
       ],
       "isekai_type": "standard",
       "discovered_via": [
-        "anilist"
+        "anilist",
+        "mal"
       ],
       "is_sequel": true,
       "season": "FALL",
