@@ -1,20 +1,26 @@
 # Isekai Archive Statistics
 
-- **Unique Entries Analyzed:** 149
-- **Years Covered:** 2000–2026 (13 years)
-- **Types:** Standard (143) · Reverse Isekai (3) · VRMMO (3)
-- **Origins:** JP (146) · CN (3) · Other/Unknown (0)
-- **Generated (UTC):** `2026-12-06T06:02:41Z`
+- **Unique Entries Analyzed:** 161
+- **Years Covered:** 1983–2026 (19 years)
+- **Types:** Standard (155) · Reverse Isekai (3) · VRMMO (3)
+- **Origins:** JP (158) · CN (3) · Other/Unknown (0)
+- **Generated (UTC):** `2026-12-06T08:15:29Z`
 
 ---
 
 ## Isekai Releases per Year (Post-2012 Boom)
 
-- **Pre-2012 (< 2012):** 106 entries across 10 years (avg **10.6**/year)
-- **Post-2012 (2012+):** 43 entries across 3 years (avg **14.3**/year — **28.9%** of tracked catalog)
+- **Pre-2012 (< 2012):** 118 entries across 16 years (avg **7.4**/year)
+- **Post-2012 (2012+):** 43 entries across 3 years (avg **14.3**/year — **26.7%** of tracked catalog)
 
 | Year | Era | Total | Standard | Reverse | VRMMO | Volume |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
+| 1983 | Pre-2012 | 3 | 3 | 0 | 0 | `███` |
+| 1984 | Pre-2012 | 1 | 1 | 0 | 0 | `█` |
+| 1985 | Pre-2012 | 1 | 1 | 0 | 0 | `█` |
+| 1986 | Pre-2012 | 3 | 3 | 0 | 0 | `███` |
+| 1988 | Pre-2012 | 3 | 3 | 0 | 0 | `███` |
+| 1989 | Pre-2012 | 1 | 1 | 0 | 0 | `█` |
 | 2000 | Pre-2012 | 8 | 8 | 0 | 0 | `███████` |
 | 2001 | Pre-2012 | 4 | 4 | 0 | 0 | `███` |
 | 2002 | Pre-2012 | 9 | 7 | 0 | 2 | `████████` |
@@ -37,6 +43,12 @@
 
 | Year | Total | JP | CN | Other / Unknown | CN Share |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| 1983 | 3 | 3 | 0 | 0 | 0.0% |
+| 1984 | 1 | 1 | 0 | 0 | 0.0% |
+| 1985 | 1 | 1 | 0 | 0 | 0.0% |
+| 1986 | 3 | 3 | 0 | 0 | 0.0% |
+| 1988 | 3 | 3 | 0 | 0 | 0.0% |
+| 1989 | 1 | 1 | 0 | 0 | 0.0% |
 | 2000 | 8 | 8 | 0 | 0 | 0.0% |
 | 2001 | 4 | 4 | 0 | 0 | 0.0% |
 | 2002 | 9 | 9 | 0 | 0 | 0.0% |
@@ -59,12 +71,12 @@
 | ---: | --- | ---: | ---: | --- |
 | 1 | Toei Animation | 12 | 7.10 | Digimon Tamers (7.60) |
 | 2 | Studio DEEN | 11 | 6.75 | Kyo Kara Maoh! Season 3 (7.30) |
-| 3 | J.C.STAFF | 7 | 6.87 | DEMON LORD 2099 (7.10) |
-| 4 | MADHOUSE | 7 | 6.86 | Millennium Actress (8.10) |
-| 5 | Sunrise | 6 | 6.85 | InuYasha: The Final Act (8.00) |
+| 3 | MADHOUSE | 8 | 6.73 | Millennium Actress (8.10) |
+| 4 | Sunrise | 8 | 6.92 | InuYasha: The Final Act (8.00) |
+| 5 | J.C.STAFF | 7 | 6.87 | DEMON LORD 2099 (7.10) |
 | 6 | TMS Entertainment | 6 | 6.53 | Sonic X: The Metarex Saga (6.90) |
 | 7 | Bee Train | 5 | 6.54 | Tsubasa RESERVoir CHRoNiCLE (7.10) |
-| 8 | GONZO | 4 | 6.47 | Brave Story (7.00) |
+| 8 | GONZO | 4 | 6.48 | Brave Story (7.00) |
 | 9 | Production I.G | 4 | 7.38 | Tsubasa: Tokyo Revelations (8.00) |
 | 10 | Studio Pierrot | 4 | 7.28 | Bleach (7.90) |
 | 11 | Kyoto Animation | 3 | 6.27 | Sora wo Miageru Shoujo no Hitomi ni Utsuru Sekai (6.50) |
@@ -96,3 +108,13 @@
 | 3 | [InuYasha: The Final Act](https://myanimelist.net/anime/6811) | 2009 | Standard | TV | 8.00 | Sunrise |
 | 4 | [Tsubasa: Tokyo Revelations](https://myanimelist.net/anime/2685) | 2007 | Standard | OVA | 8.00 | Production I.G |
 | 5 | [Bleach](https://myanimelist.net/anime/269) | 2004 | Reverse Isekai | TV | 7.90 | Studio Pierrot |
+
+### 1980s
+
+| Rank | Title | Year | Type | Format | Score | Studio |
+| ---: | --- | ---: | --- | --- | ---: | --- |
+| 1 | [Aura Battler Dunbine](https://myanimelist.net/anime/929) | 1983 | Standard | TV | 7.12 | Sunrise |
+| 2 | [Mashin Eiyuuden Wataru](https://myanimelist.net/anime/3837) | 1988 | Standard | TV | 7.10 | Sunrise |
+| 3 | [The Wonderful Wizard of Oz](https://myanimelist.net/anime/2826) | 1986 | Standard | TV | 6.90 | — |
+| 4 | [Alice in Wonderland](https://myanimelist.net/anime/2572) | 1983 | Standard | TV | 6.45 | — |
+| 5 | [Leda: The Fantastic Adventure of Yohko](https://myanimelist.net/anime/2196) | 1985 | Standard | OVA | 6.30 | Kaname Production |
