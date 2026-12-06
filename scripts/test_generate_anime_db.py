@@ -736,17 +736,30 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
         self.assertEqual(kept[0]["isekai_type"], "reverse")
         self.assertNotIn("_al_isekai_rank", kept[1])
 
-    def test_render_markdown_date_formatting_completed_vs_current(self) -> None:
-        import datetime as dt
-
+    def test_render_markdown_omits_premiere_column_for_non_current_year(self) -> None:
         dataset = gen.build_dataset(
             "FALL",
             2025,
             ["jikan", "anilist"],
             [
                 {
+                    "id": "mal-2",
+                    "title": "Beta Show",
+                    "format": "TV",
+                    "episodes": 12,
+                    "score": 7.0,
+                    "studio": "Studio B",
+                    "source": "Manga",
+                    "genres": "Fantasy",
+                    "origin": "JP",
+                    "premiered_on": "2025-10-10",
+                    "broadcast_day": "Fridays",
+                    "relations": [],
+                    "isekai_type": "standard",
+                },
+                {
                     "id": "mal-1",
-                    "title": "Test Show",
+                    "title": "Alpha Show",
                     "format": "TV",
                     "episodes": 12,
                     "score": 7.5,
@@ -758,15 +771,65 @@ class ClassificationAndMarkdownTests(unittest.TestCase):
                     "broadcast_day": "Saturdays",
                     "relations": [],
                     "isekai_type": "standard",
-                }
+                },
+                {
+                    "id": "mal-3",
+                    "title": "Undated Show",
+                    "format": "ONA",
+                    "episodes": 6,
+                    "score": None,
+                    "studio": "Studio C",
+                    "source": "Original",
+                    "genres": "Fantasy",
+                    "origin": "JP",
+                    "premiered_on": None,
+                    "broadcast_day": "",
+                    "relations": [],
+                    "isekai_type": "standard",
+                },
             ],
         )
-        md_completed = gen.render_markdown(dataset, today=dt.date(2026, 12, 4))
-        self.assertIn("| Oct 2025 |", md_completed)
-        self.assertNotIn("2025-10-04", md_completed)
 
-        md_current = gen.render_markdown(dataset, today=dt.date(2025, 11, 1))
+        # Past year (2025 != 2026): 12 columns, no Premiere / Broadcast column, chronological row order
+        md_past = gen.render_markdown(dataset, current_year=2026)
+        self.assertNotIn("Premiere / Broadcast", md_past)
+        self.assertNotIn("Oct 2025", md_past)
+        self.assertNotIn("2025-10-04", md_past)
+        table_lines_past = [line for line in md_past.splitlines() if line.startswith("| ")]
+        self.assertEqual(len(table_lines_past), 5)  # header + separator + 3 rows
+        for line in table_lines_past:
+            self.assertEqual(len(line.strip("| ").split(" | ")), 12)
+        self.assertLess(md_past.index("Alpha Show"), md_past.index("Beta Show"))
+        self.assertLess(md_past.index("Beta Show"), md_past.index("Undated Show"))
+
+        # Future year (2025 != 2024): also omits Premiere / Broadcast column
+        md_future = gen.render_markdown(dataset, current_year=2024)
+        self.assertNotIn("Premiere / Broadcast", md_future)
+
+        # Non-isekai past year: 11 columns (omits both Type and Premiere / Broadcast)
+        md_non_isekai_past = gen.render_markdown(dataset, include_type_column=False, current_year=2026)
+        for line in [l for l in md_non_isekai_past.splitlines() if l.startswith("| ")]:
+            self.assertEqual(len(line.strip("| ").split(" | ")), 11)
+
+        # Current year (2025 == 2025): 13 columns, exact YYYY-MM-DD (and broadcast day)
+        md_current = gen.render_markdown(dataset, current_year=2025)
+        self.assertIn("Premiere / Broadcast", md_current)
         self.assertIn("| 2025-10-04 (Saturdays) |", md_current)
+        self.assertIn("| 2025-10-10 (Fridays) |", md_current)
+        self.assertIn("| TBA |", md_current)
+        table_lines_current = [line for line in md_current.splitlines() if line.startswith("| ")]
+        for line in table_lines_current:
+            self.assertEqual(len(line.strip("| ").split(" | ")), 13)
+
+        # Default current_year uses UTC year
+        utc_year = dt.datetime.now(dt.timezone.utc).year
+        current_year_dataset = gen.build_dataset("FALL", utc_year, ["anilist"], [dataset["entries"][1]])
+        md_default_current = gen.render_markdown(current_year_dataset)
+        self.assertIn("Premiere / Broadcast", md_default_current)
+        self.assertIn("| 2025-10-04 (Saturdays) |", md_default_current)
+
+        # JSON data retains premiered_on intact
+        self.assertEqual(dataset["entries"][1]["premiered_on"], "2025-10-04")
 
 
 if __name__ == "__main__":

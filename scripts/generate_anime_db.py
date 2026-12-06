@@ -1018,38 +1018,13 @@ def _format_relations_summary(relations: list[dict[str, Any]]) -> str:
     return "; ".join(parts)
 
 
-def is_completed_season(season: str, year: int, today: dt.date | None = None) -> bool:
-    """Return True if the given season/year has already ended relative to today."""
-    today = today or dt.date.today()
-    s = (season or "").upper()
-    if s == "ALL":
-        return year < today.year
-    if year < today.year:
-        return True
-    if year > today.year:
-        return False
-    end_month = {"WINTER": 3, "SPRING": 6, "SUMMER": 9, "FALL": 12}.get(s, 12)
-    return today.month > end_month
-
-
 def format_premiere_for_markdown(
     premiered_on: str | None,
-    broadcast_day: str | None,
-    *,
-    completed: bool,
+    broadcast_day: str | None = None,
 ) -> str:
-    """Format premiere date for Markdown: 'MMM YYYY' for completed seasons, 'YYYY-MM-DD' otherwise."""
+    """Format premiere date and optional broadcast day for current-year Markdown tables."""
     if not premiered_on:
         return "TBA"
-    if completed:
-        parts = premiered_on.split("-")
-        if len(parts) >= 2:
-            try:
-                y, m = int(parts[0]), int(parts[1])
-                return dt.date(y, m, 1).strftime("%b %Y")
-            except ValueError:
-                pass
-        return premiered_on
     schedule = premiered_on
     if broadcast_day:
         schedule = f"{schedule} ({broadcast_day})"
@@ -1060,14 +1035,18 @@ def render_markdown(
     dataset: dict[str, Any],
     *,
     include_type_column: bool | None = None,
-    today: dt.date | None = None,
+    current_year: int | None = None,
 ) -> str:
     """Render GitHub Release notes Markdown from a seasonal dataset."""
-    entries = dataset["entries"]
+    entries = sorted(
+        dataset["entries"],
+        key=lambda e: (e.get("premiered_on") or "9999-99-99", (e.get("title") or "").lower()),
+    )
     tag_label = dataset.get("tag") or DEFAULT_TAG
     show_type = (tag_label.strip().lower() == "isekai") if include_type_column is None else include_type_column
     season_title = f"{dataset['season'].title()} {dataset['year']}"
-    completed_season = is_completed_season(dataset["season"], int(dataset["year"]), today=today)
+    resolved_current_year = dt.datetime.now(dt.timezone.utc).year if current_year is None else current_year
+    include_premiere = int(dataset["year"]) == resolved_current_year
     sequel_count = sum(
         1 for e in entries if any(r.get("relation_type") in DERIVATIVE_RELATION_TYPES for r in (e.get("relations") or []))
     )
@@ -1087,20 +1066,16 @@ def render_markdown(
         lines.append("")
         return "\n".join(lines)
 
+    headers = ["Cover", "Title"]
     if show_type:
-        lines.extend(
-            [
-                "| Cover | Title | Type | Format | Eps | Score | Studio | Source | Genres | Origin | Premiere / Broadcast | Related | Links |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-            ]
-        )
-    else:
-        lines.extend(
-            [
-                "| Cover | Title | Format | Eps | Score | Studio | Source | Genres | Origin | Premiere / Broadcast | Related | Links |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-            ]
-        )
+        headers.append("Type")
+    headers.extend(["Format", "Eps", "Score", "Studio", "Source", "Genres", "Origin"])
+    if include_premiere:
+        headers.append("Premiere / Broadcast")
+    headers.extend(["Related", "Links"])
+
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("| " + " | ".join(["---"] * len(headers)) + " |")
 
     type_labels = {"standard": "Standard", "reverse": "Reverse Isekai", "vrmmo_trapped": "VRMMO"}
 
@@ -1115,11 +1090,6 @@ def render_markdown(
         genres = (e.get("genres") or "—").replace("|", "\\|")
         origin = (e.get("origin") or "—").replace("|", "\\|")
         cover = f'<img src="{e["cover_url"]}" width="48" />' if e.get("cover_url") else "—"
-        schedule = format_premiere_for_markdown(
-            e.get("premiered_on"),
-            e.get("broadcast_day"),
-            completed=completed_season,
-        )
         rels = [r for r in (e.get("relations") or []) if r.get("relation_type") in DERIVATIVE_RELATION_TYPES]
         if rels:
             rel_lines = []
@@ -1138,14 +1108,19 @@ def render_markdown(
             links.append(f"[AniList]({e['anilist_url']})")
         links_str = " · ".join(links) if links else "—"
 
+        row = [cover, title]
         if show_type:
-            lines.append(
-                f"| {cover} | {title} | {type_label} | {fmt} | {eps} | {score} | {studio} | {source} | {genres} | {origin} | {schedule} | {rel_summary} | {links_str} |"
+            row.append(type_label)
+        row.extend([fmt, eps, score, studio, source, genres, origin])
+        if include_premiere:
+            row.append(
+                format_premiere_for_markdown(
+                    e.get("premiered_on"),
+                    e.get("broadcast_day"),
+                )
             )
-        else:
-            lines.append(
-                f"| {cover} | {title} | {fmt} | {eps} | {score} | {studio} | {source} | {genres} | {origin} | {schedule} | {rel_summary} | {links_str} |"
-            )
+        row.extend([rel_summary, links_str])
+        lines.append("| " + " | ".join(row) + " |")
 
     lines.append("")
     return "\n".join(lines)
