@@ -27,7 +27,7 @@ A zero-dependency **curated offline anime database** and **automated seasonal dr
 - **[Statistics & Boom Trends](STATS.md)**
 - **[Interactive Web Viewer](index.html)** *(search, sort, filter by Origin/Type, hide sequels)*
 
-> **Master Offline DB:** `161` cumulative entries across `83` seasons (WINTER 1980 – FALL 2026).
+> **Master Offline DB:** `209` cumulative entries across `87` seasons (WINTER 1980 – WINTER 2027).
 
 ## Current Season Lineup
 
